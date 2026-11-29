@@ -47,13 +47,31 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/request": result = workspace.readRequest(input.id); break;
                     case "api/decide": check(typeof input.accept === "boolean", "Expected accept flag."); result = await workspace.decide(input.id, input.accept); break;
                     case "api/undo": result = await workspace.undo(); break;
-                    case "api/comments": result = await workspace.comments(); break;
-                    case "api/comment": result = await workspace.postComment(input); break;
                     case "api/operation": result = await workspace.agentOperation(input, instanceId); break;
+                    case "api/review": result = workspace.review.snapshot(input.spec); break;
+                    case "api/review-refresh": result = await workspace.review.refresh(input.spec); break;
+                    case "api/review-discover": result = await workspace.review.discover(input.spec); break;
+                    case "api/review-link": result = await workspace.review.link(input.spec, input.target); break;
+                    case "api/review-open": result = await workspace.review.prepareOpening(input.base); break;
+                    case "api/review-viewer": result = await workspace.review.github.viewer(); break;
+                    case "api/thread-create": result = await workspace.review.saveDraft(input); break;
+                    case "api/thread-update": result = await workspace.review.updateDraft(input); break;
+                    case "api/thread-reply": result = await workspace.review.reply(input); break;
+                    case "api/thread-resolve": result = await workspace.review.resolve(input); break;
+                    case "api/stage-all": result = await workspace.review.stageAll(input.spec); break;
+                    case "api/review-submission": result = await workspace.review.submission(input.spec); break;
+                    case "api/review-submit": result = await workspace.review.submit(input); break;
+                    case "api/note-preview": result = await workspace.review.notePreview(input.spec, input.id); break;
+                    case "api/note-post": result = await workspace.review.postNote(input); break;
+                    case "api/batch-start": result = await workspace.review.startBatch(input, instanceId); break;
+                    case "api/batch-cancel": result = await workspace.review.cancelBatch(input.id); break;
+                    case "api/batch-apply": result = await workspace.review.applyBatch(input); break;
+                    case "api/batch-ready": result = await workspace.review.readyReplies(input.id); break;
+                    case "api/batch-reply": result = await workspace.review.sendReplies(input); break;
                     default: throw new Error("Unknown API endpoint.");
                 }
                 res.setHeader("Content-Type", "application/json");
-                res.end(JSON.stringify(result));
+                res.end(JSON.stringify(result ?? null));
                 return;
             }
             check(req.method === "GET", "Method not allowed.");
@@ -64,7 +82,7 @@ export async function startServer(workspace, spec, instanceId) {
                 file = await contained(path.join(workspace.root, "_work", "docs"), relative);
                 res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin");
             } else {
-                check(["", "index.html", "app.js", "style.css"].includes(route), "Not found.");
+                check(["", "index.html", "app.js", "review-ui.js", "style.css"].includes(route), "Not found.");
                 file = path.join(home, route || "index.html");
                 res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'");
             }

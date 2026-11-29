@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile, readdir, realpath, mkdir, rename, unlink } from "node:fs/promises";
+import { readFile, writeFile, readdir, realpath, mkdir, rename, unlink, open } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ReviewDesk } from "./review.mjs";
 
 const exec = promisify(execFile);
 export const home = path.dirname(fileURLToPath(import.meta.url));
@@ -46,15 +47,19 @@ export function parseTarget(value) {
     return { repo: match[1], pr: match[2] ? Number(match[2]) : undefined };
 }
 async function json(file) { return JSON.parse(await readFile(file, "utf8")); }
-async function atomic(file, text) {
+export async function atomic(file, text) {
     const temp = `${file}.${randomUUID()}.tmp`;
     try { await writeFile(temp, text, { flag: "wx" }); await rename(temp, file); }
     finally { await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; }); }
 }
 
 export class ReviewWorkspace {
-    constructor(root, branch, send, specs, stateFile, state) {
+    constructor(root, branch, send, specs, stateFile, state, disk = null) {
         Object.assign(this, { root, branch, send, specs, stateFile, state });
+        this.disk = disk;
+        this.state.version = 2;
+        this.state.reviews ??= {};
+        this.review = new ReviewDesk(this);
         this.previews = new Map();
         this.queue = Promise.resolve();
         this.building = false;
@@ -79,15 +84,38 @@ export class ReviewWorkspace {
         check(specs.length, "This checkout has no specification manifests under source/.");
         const stateDir = path.join(home, "artifacts", digest(`${root}\0${branch}`));
         await mkdir(stateDir, { recursive: true });
-        const stateFile = path.join(stateDir, "state.json");
-        let state;
-        try { state = await json(stateFile); }
+        return ReviewWorkspace.openStore(root, branch, send, specs, stateDir);
+    }
+    static async openStore(root, branch, send, specs, stateDir) {
+        const stateFile = path.join(stateDir, "state-v2.json");
+        let state, disk = null;
+        try {
+            const raw = await readFile(stateFile, "utf8");
+            state = JSON.parse(raw);
+            disk = digest(raw);
+        }
         catch (error) {
             if (error.code !== "ENOENT") throw error;
-            state = { version: 1, requests: [], accepted: [] };
+            try { state = await json(path.join(stateDir, "state.json")); }
+            catch (legacyError) {
+                if (legacyError.code !== "ENOENT") throw legacyError;
+                state = { version: 1, requests: [], accepted: [] };
+            }
         }
-        check(state.version === 1 && Array.isArray(state.requests) && Array.isArray(state.accepted), "Unsupported or corrupt review state; retained on disk.");
-        return new ReviewWorkspace(root, branch, send, specs, stateFile, state);
+        check(state.version === (disk ? 2 : 1) && Array.isArray(state.requests) && Array.isArray(state.accepted) &&
+            (!disk || state.reviews && typeof state.reviews === "object" && !Array.isArray(state.reviews) &&
+                Object.values(state.reviews).every(record => record && ["drafts", "batches", "submissions"].every(key => Array.isArray(record[key])))),
+            "Unsupported or corrupt review state; retained on disk.");
+        const workspace = new ReviewWorkspace(root, branch, send, specs, stateFile, state, disk);
+        let interrupted = false;
+        for (const review of Object.values(state.reviews)) for (const batch of review.batches ?? []) {
+            if (batch.state !== "applying") continue;
+            batch.state = "recovery";
+            batch.error = "Source application was interrupted. Check Activity and use Undo last edit to recover.";
+            interrupted = true;
+        }
+        if (!disk || interrupted) await workspace.save();
+        return workspace;
     }
     async command(program, args, input) {
         if (input === undefined) {
@@ -112,11 +140,33 @@ export class ReviewWorkspace {
         return spec;
     }
     exclusive(task) {
-        const next = this.queue.then(task);
+        const next = this.queue.then(() => {
+            check(!this.storageConflict, "Review storage changed or could not be saved. Reopen this session before making further changes.");
+            return task();
+        });
         this.queue = next.catch(() => {});
         return next;
     }
-    save() { return atomic(this.stateFile, JSON.stringify(this.state, null, 2)); }
+    async save() {
+        const lock = `${this.stateFile}.lock`;
+        let handle;
+        try {
+            handle = await open(lock, "wx");
+            let disk = null;
+            try { disk = digest(await readFile(this.stateFile, "utf8")); }
+            catch (error) { if (error.code !== "ENOENT") throw error; }
+            check(disk === this.disk, "Another process changed this review store. Reopen the session before saving.");
+            const text = JSON.stringify(this.state, null, 2);
+            await atomic(this.stateFile, text);
+            this.disk = digest(text);
+        } catch (error) {
+            this.storageConflict = true;
+            if (error.code === "EEXIST") throw new Error("Review storage is locked by another process or an interrupted save. Existing data was not overwritten.");
+            throw error;
+        } finally {
+            if (handle) { await handle.close(); await unlink(lock); }
+        }
+    }
     async status() {
         return {
             root: this.root, branch: this.branch, specs: this.specs,
@@ -355,20 +405,28 @@ export class ReviewWorkspace {
             if (digest(current) === change.afterHash) await atomic(await contained(this.root, change.file), change.before);
             this.state.accepted.pop();
             this.state.requests.find(item => item.id === change.id).status = "undone";
+            for (const review of Object.values(this.state.reviews)) for (const job of review.batches) {
+                if (!job.writes?.includes(change.id)) continue;
+                for (const item of job.items) if (item.applied?.file === change.file && !item.publishedReply) delete item.applied;
+                if (["applying", "recovery"].includes(job.state) && job.writes.every(id => !this.state.accepted.some(saved => saved.id === id))) {
+                    job.state = "cancelled";
+                    job.error = "Interrupted changes were undone. Start a new batch to retry.";
+                }
+            }
             this.previews.clear();
             await this.save();
             return { file: change.file, status: "undone" };
         });
     }
-    async github() {
+    async github(push = false) {
         await this.assertBranch();
-        const remote = (await this.command("git", ["remote", "get-url", "origin"])).trim();
+        const remote = (await this.command("git", ["remote", "get-url", ...(push ? ["--push"] : []), "origin"])).trim();
         const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(remote);
         check(match, "GitHub review currently supports github.com HTTPS/SSH origin remotes.");
         return match[1];
     }
     async api(endpoint, body) {
-        return JSON.parse(await this.command("gh", ["api", endpoint, ...(body === undefined ? [] : ["--method", "POST", "--input", "-"])], body));
+        return JSON.parse(await this.command("gh", ["api", "--hostname", "github.com", endpoint, ...(body === undefined ? [] : ["--method", "POST", "--input", "-"])], body));
     }
     async pages(endpoint) {
         const result = [];
@@ -386,82 +444,40 @@ export class ReviewWorkspace {
         const pr = prs[0];
         return { repo, pr: pr ? { number: pr.number, title: pr.title, url: pr.html_url, head: pr.head.sha, headRef: pr.head.ref, baseRef: pr.base.ref, state: pr.state } : null };
     }
-    async comments() {
-        const info = await this.prInfo();
-        if (!info.pr) return { ...info, threads: [], conversation: [], reviews: [] };
-        const prefix = `repos/${info.repo}`;
-        const [comments, conversation, reviews] = await Promise.all([
-            this.pages(`${prefix}/pulls/${info.pr.number}/comments`),
-            this.pages(`${prefix}/issues/${info.pr.number}/comments`),
-            this.pages(`${prefix}/pulls/${info.pr.number}/reviews`),
-        ]);
-        const simplify = value => ({ id: value.id, body: value.body, author: value.user?.login, url: value.html_url, created: value.created_at, state: value.state });
-        const pinFiles = new Set();
-        if ((await this.command("git", ["rev-parse", "HEAD"])).trim() === info.pr.head) {
-            for (const file of new Set(comments.map(item => item.path))) {
-                if (!/^source\/.*\.md$/.test(file)) continue;
-                try {
-                    const local = await this.source(file);
-                    const committed = await this.command("git", ["show", `HEAD:${file}`]);
-                    if (local.replaceAll("\r\n", "\n") === committed.replaceAll("\r\n", "\n")) pinFiles.add(file);
-                } catch (error) {
-                    // Deleted/renamed files remain visible in the discussion, never mapped to unrelated prose.
-                    if (error.code !== "ENOENT" && !String(error.stderr).includes("does not exist in")) throw error;
-                }
-            }
-        }
-        const threads = comments.filter(item => !item.in_reply_to_id).map(item => ({
-            ...simplify(item), path: item.path, line: item.line, originalLine: item.original_line,
-            side: item.side, outdated: item.position === null || item.line === null, canPin: pinFiles.has(item.path),
-            replies: comments.filter(reply => reply.in_reply_to_id === item.id).map(simplify),
-        }));
-        return { ...info, threads, conversation: conversation.map(simplify), reviews: reviews.filter(item => item.body).map(simplify),
-            note: "GitHub REST does not expose resolved-thread state. Outdated/deletion-side comments are listed but not pinned to current text." };
-    }
-    async postComment(input) {
-        check(typeof input.body === "string" && input.body.trim() && input.body.length <= 65000, "Comment must contain 1-65000 characters.");
-        const { repo, pr } = await this.prInfo();
-        check(pr && pr.number === input.prNumber, "PR changed or does not exist. Refresh comments.");
-        const prefix = `repos/${repo}`;
-        if (input.kind === "reply") {
-            const comments = await this.pages(`${prefix}/pulls/${pr.number}/comments`);
-            check(comments.some(item => item.id === input.rootId && !item.in_reply_to_id), "Thread root is not on this PR.");
-            return this.api(`${prefix}/pulls/${pr.number}/comments/${input.rootId}/replies`, { body: input.body });
-        }
-        if (input.kind === "general") return this.api(`${prefix}/issues/${pr.number}/comments`, { body: input.body });
-        check(input.kind === "inline", "Unknown comment kind.");
-        const selected = await this.selection(input);
-        check(!selected.generated, "Select authored Markdown for an inline comment.");
-        check(input.sourceHash === selected.sourceHash, "Selection changed. Select the source text again before commenting.");
-        const localHead = (await this.command("git", ["rev-parse", "HEAD"])).trim();
-        check(localHead === pr.head, "Local HEAD differs from the PR head. Publish or sync before posting inline comments.");
-        const committed = await this.command("git", ["show", `HEAD:${selected.file}`]);
-        check(committed.replaceAll("\r\n", "\n") === (await this.source(selected.file)).replaceAll("\r\n", "\n"), "This file has local edits. Publish before anchoring a PR comment.");
-        const files = await this.pages(`${prefix}/pulls/${pr.number}/files`);
-        const file = files.find(item => item.filename === selected.file);
-        check(file && addedLines(file.patch).has(selected.line), "Selected source line is not an added/changed PR line. Select changed text, reply to a thread, or post a general PR comment.");
-        return this.api(`${prefix}/pulls/${pr.number}/comments`, { body: input.body, path: selected.file, line: selected.line, side: "RIGHT", commit_id: pr.head });
-    }
     async agentOperation(input, instanceId) {
         return this.exclusive(async () => {
             await this.assertBranch();
-            check(["publish", "open-target"].includes(input.kind), "Unknown agent operation.");
-            check(!this.state.requests.some(item => ["publish", "open-target"].includes(item.kind) && item.status === "queued"), "A GitHub operation is already queued. Wait for its result.");
+            check(["publish", "open-target", "open-review"].includes(input.kind), "Unknown agent operation.");
+            check(!this.state.requests.some(item => ["publish", "open-target", "open-review"].includes(item.kind) && item.status === "queued"), "A GitHub operation is already queued. Wait for its result.");
             let instructions;
             if (input.kind === "publish") {
                 check(input.confirm === true, "Explicit publish consent is required.");
                 check(!this.state.requests.some(item => item.kind === "edit" && ["queued", "proposed", "applying"].includes(item.status)), "Accept or reject pending drafts before publishing.");
                 const files = [...new Set(this.state.accepted.map(item => item.file))];
                 check(files.length, "No accepted canvas changes to publish.");
-                for (const spec of new Set(this.state.requests.filter(item => item.status === "accepted").map(item => item.spec))) await this.preview(spec);
+                const specs = new Set(this.state.requests.filter(item => item.status === "accepted").map(item => item.spec));
+                for (const spec of specs) await this.preview(spec);
+                const linked = [...specs].map(spec => this.review.record(spec, false)).filter(record => record?.pr);
+                const prs = await Promise.all(linked.map(record => this.review.live(record)));
+                check(new Set(prs.map(pr => `${pr.repo}#${pr.number}`)).size <= 1, "The accepted edits belong to more than one linked PR. Publish them separately.");
+                const pr = prs[0];
+                const origin = await this.github();
+                check((await this.github(true)).toLowerCase() === origin.toLowerCase(), "The push destination differs from the checkout's verified repository.");
                 const hashes = Object.fromEntries(await Promise.all(files.map(async file => [file, digest(await this.source(file))])));
                 instructions = `The user clicked Publish to PR and confirmed committing/pushing their accepted canvas edits in this checkout.
-Repository: ${await this.github()}. Branch: ${this.branch}.
+Repository: ${origin}. Branch: ${this.branch}.
 Authorized source files and SHA256 snapshots: ${JSON.stringify(hashes)}.
 Inspect git diff/status and repository instructions. Verify these snapshots; if other edits are mixed in these files, show the diff and ask before committing them. Do not stage unrelated paths or generated output.
-Use the existing PR for this branch, or create a PR with create_pull_request if none exists. Read and preserve the repository PR template. Run applicable validation. You may commit and push ONLY this feature branch; never push to the default/base branch, force-push, merge, or amend.
+${pr ? `Update only linked PR ${pr.url}. Verify it is open and still matches the feature branch before writing; do not create or retarget another PR.` : "Use the existing PR for this branch, or create one with create_pull_request if none exists."} Read and preserve the repository PR template. Run applicable validation. You may commit and push ONLY this feature branch; never push to the default/base branch, force-push, merge, or amend.
 If this branch is the default/base branch or contains unrelated unpublished commits, stop and ask the user. If there is no change to commit, report that accurately rather than creating an empty commit.
 Report the PR URL or a concrete blocker using report_request when done.`;
+            } else if (input.kind === "open-review") {
+                check(input.confirm === true, "Explicit permission to open a draft PR is required.");
+                const prepared = await this.review.prepareOpening(input.base);
+                check(prepared.head === input.head && prepared.remoteHead === input.remoteHead && prepared.baseHead === input.baseHead, "The branch or destination changed. Review the current commits before confirming.");
+                instructions = `The editor confirmed opening a draft review PR for ${prepared.repo}, base ${JSON.stringify(prepared.base)} at ${prepared.baseHead}, topic ${JSON.stringify(this.branch)} at ${prepared.head}, destination origin, recorded remote topic SHA ${prepared.remoteHead || "(not yet published)"}.
+Verify all identities and SHAs again before writing. Push only this exact topic commit to that named branch if necessary, never force or modify any other ref. Do not stage, commit, or publish any worktree files, amend, merge, or post comments. If an open PR already exists, report its URL rather than opening a duplicate.
+Use create_pull_request with draft=true and the confirmed base branch; follow the repository PR template. Report its URL or a concrete blocker. Do not link the PR for the editor.`;
             } else {
                 const target = parseTarget(input.target);
                 instructions = `The user asks to open ${JSON.stringify(target)} for specification editing in a separate isolated project session, keeping this checkout unchanged.
@@ -470,7 +486,7 @@ The new session should open user canvas opc-spec-review (new instanceId, no spec
 Do not switch branches here or write to another session's checkout. Do not create or publish any PR simply for opening it.
 Report the resulting session link or concrete blocker via report_request.`;
             }
-            const request = { id: randomUUID(), kind: input.kind, status: "queued", instruction: input.target ?? "Publish accepted edits to PR", created: new Date().toISOString() };
+            const request = { id: randomUUID(), kind: input.kind, status: "queued", instruction: input.target ?? (input.kind === "open-review" ? "Open draft PR" : "Publish accepted edits to PR"), created: new Date().toISOString() };
             this.state.requests.push(request);
             await this.save();
             await this.dispatch(request, `${instructions}\nReport using invoke_canvas_action instanceId ${JSON.stringify(instanceId)}, actionName report_request, requestId ${JSON.stringify(request.id)}; failed=true for a blocker.`);

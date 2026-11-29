@@ -16,6 +16,11 @@ const actions = [
     ["read_request", "Read a persisted selection, question or edit instruction, source range and discussion context.", object({ requestId: string }, ["requestId"]), input => workspace.readRequest(input.requestId)],
     ["propose_edit", "Return replacement Markdown for the complete original range in read_request. This only stages a proposal; the user accepts it.", object({ requestId: string, replacement: { type: "string" }, explanation: string }, ["requestId", "replacement", "explanation"]), input => workspace.propose(input)],
     ["report_request", "Answer a selection question, report a failed rewrite, or report a requested GitHub operation's result.", object({ requestId: string, message: string, failed: { type: "boolean" } }, ["requestId", "message"]), input => workspace.report(input)],
+    ["read_batch", "Read the frozen targets of an editor-started comment batch.", object({ batchId: string }, ["batchId"]), input => workspace.review.readBatch(input.batchId)],
+    ["report_batch", "Stage one item outcome; never apply changes or post a reply.", object({
+        batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "reply", "blocked"] },
+        body: string, replacement: { type: "string" },
+    }, ["batchId", "attempt", "itemId", "outcome", "body"]), input => workspace.review.reportBatch(input)],
 ];
 
 session = await joinSession({

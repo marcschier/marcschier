@@ -5,6 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import { ReviewWorkspace, digest, sourceRange, applyReplacement, addedLines, contained, parseTarget } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
+import { marker, revision } from "./github-review.mjs";
 
 async function fixture(t) {
     const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-test-"));
@@ -175,28 +176,217 @@ test("explicit publication consent and successful current render are required", 
     await workspace.decide(request.id, true);
     await assert.rejects(workspace.agentOperation({ kind: "publish", confirm: true }, "panel"), /Build the preview/);
 });
-test("GitHub inline comments are rejected on context lines and accepted on added lines", async t => {
-    const { workspace, input, file, content } = await fixture(t);
-    workspace.prInfo = async () => ({ repo: "owner/repo", pr: { number: 9, head: "abc" } });
-    workspace.command = async (_, args) => args[0] === "rev-parse" ? "abc\n" : content;
-    workspace.pages = async () => [{ filename: file, patch: "@@ -1,4 +1,4 @@\n heading\n blank\n+changed\n end" }];
-    let posted;
-    workspace.api = async (endpoint, body) => { posted = { endpoint, body }; return { id: 11 }; };
-    await workspace.postComment({ ...input, kind: "inline", body: "Comment", prNumber: 9 });
-    assert.equal(posted.body.line, 3); assert.equal(posted.body.commit_id, "abc");
-    await assert.rejects(workspace.postComment({ ...input, quote: "", kind: "inline", body: "Comment", prNumber: 9 }), /not an added/);
+async function reviewFixture(t) {
+    const data = await fixture(t);
+    const { workspace, file, content } = data;
+    const pr = { repo: "owner/repo", number: 9, id: "PR9", head: "commit-head", baseHead: "commit-base", base: "main", state: "open" };
+    const calls = [], threads = [], conversation = [];
+    workspace.review.github.pull = async () => ({ ...pr });
+    workspace.command = async (_, [command, arg]) => {
+        if (command === "branch") return "feature\n";
+        if (command === "rev-parse") return `${pr.head}\n`;
+        if (command === "show" && arg === `${pr.head}:${file}`) return content;
+        throw new Error(`Unexpected Git argument ${command} ${arg}`);
+    };
+    workspace.pages = async endpoint => {
+        assert.equal(endpoint, "repos/owner/repo/pulls/9/files");
+        return [{ filename: file, status: "modified", additions: 1, patch: "@@ -1,4 +1,4 @@\n heading\n blank\n-old\n+changed\n end" }];
+    };
+    workspace.api = async (endpoint, body) => {
+        if (endpoint === "user") return { login: "editor" };
+        calls.push({ endpoint, body });
+        if (endpoint.endsWith("/replies")) return { id: calls.length, user: { login: "editor" } };
+        if (endpoint === "repos/owner/repo/pulls/9/comments") return { id: 302, user: { login: "editor" } };
+        throw new Error(`Unexpected GitHub endpoint ${endpoint}`);
+    };
+    workspace.review.github.threads = async () => structuredClone(threads);
+    workspace.review.github.discussion = async link => ({ pr: link, threads: await workspace.review.github.threads(), conversation, reviews: [] });
+    const make = async (quote, extra = {}) => ({ spec: "Demo", element: "sec_1", quote, context: "Mock selection",
+        fingerprint: workspace.previews.get("Demo").fingerprint, body: `Comment on ${quote}`, ...extra });
+    return { ...data, desk: workspace.review, pr, calls, threads, conversation, make };
+}
+
+test("comment capture and restaging are local; a re-anchor keeps the original audit range", async t => {
+    const { desk, make, workspace, sends, calls, refreshPreview, file, root, content } = await reviewFixture(t);
+    const first = await desk.saveDraft(await make("requirement"));
+    const generated = await desk.saveDraft(await make("Generated", { element: "sec_2" }));
+    assert.equal(first.suggest, true);
+    assert.equal(generated.suggest, false);
+    assert.equal(desk.snapshot("Demo").drafts[1].anchor.confidence, "generated");
+    const original = desk.snapshot("Demo").drafts[0].anchor;
+    await writeFile(path.join(root, file), `\r\n${content}`);
+    await assert.rejects(desk.saveDraft(await make("requirement")), /stale/);
+    await refreshPreview();
+    await desk.updateDraft({ ...await make("requirement"), id: first.id, action: "reanchor" });
+    await desk.stageAll("Demo");
+    const persisted = JSON.parse(await readFile(workspace.stateFile, "utf8"));
+    assert.equal(persisted.reviews.Demo.drafts[0].anchor.line, original.line + 1);
+    assert.equal(persisted.reviews.Demo.drafts[0].originalAnchor.line, original.line);
+    assert.deepEqual(persisted.reviews.Demo.drafts.map(item => item.state), ["staged", "staged"]);
+    assert.deepEqual([sends.length, calls.length], [0, 0]);
 });
-test("reply uses the PR review thread endpoint and general comment uses the conversation endpoint", async t => {
-    const { workspace } = await fixture(t);
-    workspace.prInfo = async () => ({ repo: "owner/repo", pr: { number: 9, head: "abc" } });
-    workspace.pages = async () => [{ id: 101 }, { id: 102, in_reply_to_id: 101 }];
-    const calls = [];
-    workspace.api = async (endpoint, body) => { calls.push({ endpoint, body }); return { id: 103 }; };
-    await workspace.postComment({ kind: "reply", body: "Reply", prNumber: 9, rootId: 101 });
-    assert.equal(calls[0].endpoint, "repos/owner/repo/pulls/9/comments/101/replies");
-    await assert.rejects(workspace.postComment({ kind: "reply", body: "Reply", prNumber: 9, rootId: 102 }), /Thread root/);
-    await workspace.postComment({ kind: "general", body: "General", prNumber: 9 });
-    assert.equal(calls[1].endpoint, "repos/owner/repo/issues/9/comments");
+
+test("a stale state writer cannot overwrite a draft saved by another process", async t => {
+    const { workspace, desk, make } = await reviewFixture(t);
+    const stale = new ReviewWorkspace(workspace.root, "feature", workspace.send, workspace.specs, workspace.stateFile, structuredClone(workspace.state));
+    const item = await desk.saveDraft(await make("requirement"));
+    await assert.rejects(stale.save(), /Another process changed/);
+    assert.equal(JSON.parse(await readFile(workspace.stateFile, "utf8")).reviews.Demo.drafts[0].id, item.id);
+});
+
+test("migrating v1 preserves its draft and undo state and the previous version's file", async t => {
+    const { workspace, root } = await fixture(t);
+    const old = { version: 1, requests: [{ id: "p1", kind: "edit", status: "accepted" }], accepted: [{ id: "p1", before: "previous" }] };
+    const raw = JSON.stringify(old);
+    await writeFile(path.join(root, "state.json"), raw);
+    const migrated = await ReviewWorkspace.openStore(root, workspace.branch, workspace.send, workspace.specs, root);
+    assert.deepEqual(migrated.state.requests, old.requests);
+    assert.deepEqual(migrated.state.accepted, old.accepted);
+    assert.equal(await readFile(path.join(root, "state.json"), "utf8"), raw);
+    assert.equal(JSON.parse(await readFile(migrated.stateFile, "utf8")).version, 2);
+    await writeFile(migrated.stateFile, `{"version":2,"requests":[],"accepted":[],"reviews":{"Demo":{}}}`);
+    await assert.rejects(ReviewWorkspace.openStore(root, workspace.branch, workspace.send, workspace.specs, root), /corrupt review state/);
+});
+
+test("slow GitHub refresh does not block saving and a transient failure keeps prior thread history", async t => {
+    const { desk, make, pr, threads } = await reviewFixture(t);
+    threads.push({ id: "known", body: "Existing comment", replies: [] });
+    await desk.link("Demo");
+    await desk.refresh("Demo");
+    const { promise, reject } = Promise.withResolvers();
+    desk.github.discussion = async () => promise;
+    const pending = desk.refresh("Demo");
+    try { await desk.saveDraft(await make("requirement")); }
+    finally { reject(new Error("GitHub temporarily unavailable")); }
+    const view = await pending;
+    assert.equal(view.threads[0].id, "known");
+    assert.match(view.stale, /temporarily unavailable/);
+    assert.equal(view.pr.head, pr.head);
+    assert.equal(view.drafts.length, 1);
+});
+
+test("staged comments have a verified PR coordinate and can reconcile one lost response without duplicates", async t => {
+    const { desk, make, workspace, pr, threads, calls } = await reviewFixture(t);
+    const postable = await desk.saveDraft(await make("requirement"));
+    const unchanged = await desk.saveDraft(await make("Another line."));
+    await desk.stageAll("Demo");
+    await assert.rejects(desk.submission("Demo"), /Link an open/);
+    await desk.link("Demo", pr.url);
+    const plan = await desk.submission("Demo");
+    assert.equal(plan.entries.find(item => item.id === postable.id).line, 3);
+    assert.match(plan.entries.find(item => item.id === unchanged.id).reason, /verified added line/);
+    const params = { spec: "Demo", single: postable.id, viewer: plan.viewer, revision: revision(pr), entries: plan.entries.filter(item => !item.reason).map(item => [item.id, item.body, item.path, item.line]) };
+    await assert.rejects(desk.submit(params), /Confirm/);
+    const api = workspace.api;
+    workspace.api = async (endpoint, body) => {
+        if (endpoint !== "repos/owner/repo/pulls/9/comments") return api(endpoint, body);
+        calls.push({ endpoint, body });
+        threads.push({ id: "thread-302", rootId: 302, path: body.path, line: body.line, side: "RIGHT", author: "editor",
+            marker: body.body.match(/opc-review:([\w-]+)/)[1], replies: [], body: plan.entries[0].body });
+        throw new Error("Connection interrupted");
+    };
+    await assert.rejects(desk.submit({ ...params, confirm: true }), /could not be verified/);
+    await assert.rejects(desk.submit({ ...params, confirm: true }), /proposed review changed/);
+    const current = await desk.refresh("Demo");
+    assert.equal(current.drafts[0].remote.thread, "thread-302");
+    assert.equal(current.drafts[0].state, "posted");
+    assert.equal(current.drafts[1].state, "staged");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.commit_id, pr.head);
+});
+
+test("bulk review uses pinned COMMENT coordinates, remains opt-in, and restages a rejected review", async t => {
+    const { desk, make, pr, workspace, file } = await reviewFixture(t);
+    const a = await desk.saveDraft(await make("requirement"));
+    const b = await desk.saveDraft(await make("bold"));
+    await desk.link("Demo"); await desk.stageAll("Demo");
+    const plan = await desk.submission("Demo");
+    const input = { spec: "Demo", viewer: plan.viewer, revision: revision(pr), confirm: true,
+        entries: plan.entries.map(item => [item.id, item.body, item.path, item.line]) };
+    desk.github.bulkEnabled = false;
+    await assert.rejects(desk.submit(input), /disabled/);
+    desk.github.bulkEnabled = true;
+    const api = workspace.api;
+    let captured;
+    workspace.api = async (endpoint, body) => {
+        if (endpoint !== "graphql") return api(endpoint, body);
+        captured = body.variables.input;
+        throw new Error("Invalid position (HTTP 422)");
+    };
+    await assert.rejects(desk.submit(input), /rejected/);
+    assert.deepEqual(desk.snapshot("Demo").drafts.map(item => [item.id, item.state]), [[a.id, "staged"], [b.id, "staged"]]);
+    assert.equal(captured.event, "COMMENT"); assert.equal(captured.commitOID, pr.head);
+    assert.deepEqual(captured.threads.map(({ path, line, side }) => [path, line, side]), [[file, 3, "RIGHT"], [file, 3, "RIGHT"]]);
+});
+
+test("the paginated GraphQL adapter retains root identity and permission flags", async t => {
+    const { desk, workspace, pr } = await reviewFixture(t);
+    delete desk.github.threads;
+    workspace.api = async (_, { variables: { id, cursor } }) => {
+        const node = (id, body) => ({ id: `c${id}`, databaseId: id, body, author: { login: "editor" } });
+        if (id === "T1") return { data: { node: { comments: { nodes: [node(2, `Reply\n\n${marker("write-a")}`)], pageInfo: { hasNextPage: false } } } } };
+        if (cursor) return { data: { node: { reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } } } } };
+        return { data: { node: { reviewThreads: { nodes: [{
+            id: "T1", isOutdated: true, isResolved: true, viewerCanUnresolve: true,
+            comments: { nodes: [node(1, "Root")], pageInfo: { hasNextPage: true, endCursor: "c1" } },
+        }], pageInfo: { hasNextPage: true, endCursor: "next" } } } } };
+    };
+    const [thread] = await desk.github.threads(pr);
+    assert.deepEqual([thread.id, thread.rootId, thread.outdated, thread.resolved, thread.canUnresolve], ["T1", 1, true, true, true]);
+    assert.deepEqual([thread.replies[0].body, thread.replies[0].marker], ["Reply", "write-a"]);
+});
+
+test("one batch freezes multiple threads and retries only a rejected reply; resolution stays manual", async t => {
+    const { desk, pr, file, content, workspace, sends, threads, calls } = await reviewFixture(t);
+    const roots = [31, 32, 33];
+    threads.push(...roots.map(rootId => ({ id: `T${rootId}`, rootId, path: file, line: 3, side: "RIGHT",
+        body: `Comment ${rootId}`, replies: [], resolved: rootId === 33, canResolve: true })));
+    await desk.link("Demo");
+    const batch = await desk.startBatch({ spec: "Demo", all: true, revision: revision(pr) }, "panel");
+    assert.equal(sends.length, 1);
+    threads.push({ ...threads[0], id: "T34", rootId: 34 });
+    const job = await desk.readBatch(batch.id);
+    assert.deepEqual(job.items.map(item => item.rootId), [31, 32]);
+    for (const [index, item] of job.items.entries()) await desk.reportBatch({ batchId: job.id, attempt: job.attempt, itemId: item.itemId,
+        outcome: "reply", body: `Response ${index}` });
+    await assert.rejects(desk.reportBatch({ batchId: job.id, attempt: job.attempt, itemId: job.items[0].itemId, outcome: "reply", body: "Late" }), /no longer active/);
+    const api = workspace.api;
+    let fail = true;
+    workspace.api = async (endpoint, body) => {
+        if (endpoint.endsWith("/32/replies") && fail) { fail = false; throw new Error("Permission denied (HTTP 403)"); }
+        return api(endpoint, body);
+    };
+    const ready = await desk.readyReplies(job.id);
+    const params = { id: job.id, confirm: true, viewer: ready.viewer, revision: revision(pr) };
+    const first = await desk.sendReplies({ ...params, entries: ready.entries });
+    assert.deepEqual(first.map(item => item.state), ["posted", "failed"]);
+    const retry = await desk.readyReplies(job.id);
+    assert.equal(retry.entries.length, 1);
+    await desk.sendReplies({ ...params, entries: retry.entries });
+    assert.deepEqual(calls.map(call => call.endpoint), ["repos/owner/repo/pulls/9/comments/31/replies", "repos/owner/repo/pulls/9/comments/32/replies"]);
+    assert.equal(await workspace.source(file), content);
+    assert.equal(threads[0].resolved, false);
+    desk.github.resolution = async (thread, resolved) => { threads.find(item => item.id === thread.id).resolved = resolved; };
+    await desk.resolve({ spec: "Demo", key: "github:T31", resolved: true, confirm: true, revision: revision(pr) });
+    assert.equal((await desk.refresh("Demo")).threads[0].resolved, true);
+});
+
+test("batch edits reject overlaps and defer replies claiming a fix until the linked PR contains it", async t => {
+    const { desk, pr, make, file, content, workspace } = await reviewFixture(t);
+    await desk.saveDraft(await make("requirement"));
+    await desk.saveDraft(await make("requirement", { body: "Conflicting suggestion" }));
+    await desk.link("Demo");
+    const { id } = await desk.startBatch({ spec: "Demo", all: true, revision: revision(pr) }, "panel");
+    const job = await desk.readBatch(id);
+    for (const [index, item] of job.items.entries()) await desk.reportBatch({ batchId: id, attempt: job.attempt, itemId: item.itemId,
+        outcome: "edit", body: "Changed wording", replacement: `change ${index}` });
+    await assert.rejects(desk.applyBatch({ id, items: job.items.map(item => item.itemId), confirm: true }), /Overlapping/);
+    assert.equal(await workspace.source(file), content);
+    await desk.applyBatch({ id, items: [job.items[0].itemId], confirm: true });
+    assert.match(await workspace.source(file), /change 0/);
+    assert.match((await desk.readyReplies(id)).entries[0].reason, /not verified/);
+    await workspace.undo();
+    assert.equal(await workspace.source(file), content);
 });
 test("loopback HTTP requires origin/token, serves actual publication assets with script sandbox", async t => {
     const { workspace } = await fixture(t);
