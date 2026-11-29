@@ -48,7 +48,7 @@ function rangeFor(node, quote) {
 
 export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
-    let mountedDoc, resizeObserver, marks = [], request = 0, remoteRequest = 0;
+    let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
     const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map();
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
@@ -83,23 +83,53 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("new-comment").disabled = $("selection-comment").disabled = false;
         return selection;
     }
-    function startComposer() {
-        noteSelection();
-        if (!selection || !getPreview()) throw new Error("Select text or focus a section in the rendered document first.");
+    function startComposer(anchor) {
+        if (!anchor || anchor.fingerprint !== getPreview()?.fingerprint)
+            throw new Error("Select text or focus a section in the rendered document first.");
         if (!$("comment-composer").hidden) { $("comment-body").focus(); return; }
-        composerAnchor = selection;
+        composerAnchor = anchor;
         $("comment-quote").textContent = composerAnchor.quote || composerAnchor.context;
         $("comment-quote").hidden = !$("comment-quote").textContent;
         $("comment-composer").hidden = false;
         $("comment-body").focus();
     }
+    function focusDocument(node) {
+        if (node?.isConnected) {
+            if (!node.hasAttribute("tabindex")) node.tabIndex = -1;
+            node.focus({ preventScroll: true });
+        } else $("new-comment").focus();
+    }
     function closeComposer() {
         $("comment-composer").hidden = true; $("comment-body").value = "";
         composerAnchor = null;
-        if (focusOrigin?.isConnected) {
-            focusOrigin.tabIndex = focusOrigin.hasAttribute("tabindex") ? focusOrigin.tabIndex : -1;
-            focusOrigin.focus({ preventScroll: true });
-        } else $("new-comment").focus();
+        focusDocument(focusOrigin);
+    }
+    function closeSelectionMenu(restoreFocus = false) {
+        if (!contextSelection) return;
+        const { origin } = contextSelection;
+        contextSelection = null;
+        $("selection-menu").hidden = true;
+        if (restoreFocus) focusDocument(origin);
+    }
+    function openSelectionMenu(event) {
+        closeSelectionMenu();
+        const doc = frame.contentDocument, current = frame.contentWindow.getSelection();
+        if (!current || current.isCollapsed || !current.rangeCount || event.target.closest("a.src,nav,header")) return;
+        const rectangles = [...current.getRangeAt(0).getClientRects()];
+        const clicked = rectangles.find(rect => event.clientX >= rect.left - 1 && event.clientX <= rect.right + 1 &&
+            event.clientY >= rect.top - 1 && event.clientY <= rect.bottom + 1);
+        const anchor = (event.button !== 2 || clicked) && noteSelection();
+        if (!anchor?.quote) return;
+        event.preventDefault();
+        contextSelection = { anchor, origin: focusOrigin ?? doc.activeElement };
+        const menu = $("selection-menu");
+        const viewport = frame.getBoundingClientRect();
+        const x = viewport.left + frame.clientLeft + (clicked ? event.clientX : rectangles[0]?.left ?? event.clientX);
+        const y = viewport.top + frame.clientTop + (clicked ? event.clientY : rectangles[0]?.bottom ?? event.clientY);
+        menu.hidden = false;
+        menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - menu.offsetWidth - 4))}px`;
+        menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4))}px`;
+        $("context-comment").focus({ preventScroll: true });
     }
     function prPanel(open) {
         $("pr-panel").hidden = !open; $("pr-tools").setAttribute("aria-expanded", String(open));
@@ -173,10 +203,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const margin = $("comment-margin");
         margin.replaceChildren(); marks = [];
         for (const thread of threads) {
-            if (!thread.placement || thread.resolved) continue;
+            if (!thread.placement || thread.resolved && thread.key !== active) continue;
             const { node, range } = thread.placement;
             if (range) (thread.key === active ? selected : ranges).push(range);
             else if (thread.key === active) node.setAttribute("data-review-current", "");
+            if (thread.resolved) continue;
             const marker = button(thread.key === active ? "◆" : "●", () => jump(thread.key, true));
             marker.className = "margin-mark";
             marker.setAttribute("aria-label", `Comment by ${thread.author ?? "you"}: ${thread.body.slice(0, 100)}`);
@@ -208,13 +239,32 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         ];
     }
     function jump(key, toCard) {
-        active = key;
-        const thread = allThreads().find(item => item.key === key);
+        const threads = allThreads();
+        const thread = threads.find(item => item.key === key);
         if (!thread) return;
-        thread.placement?.node.scrollIntoView({ block: "center" });
-        if (!thread.placement || thread.resolved) setMode(true);
-        render(true);
+        active = key;
+        const { node, range } = thread.placement ?? {};
+        if (node) {
+            const start = range?.startContainer;
+            const target = start?.nodeType === Node.ELEMENT_NODE ? start : start?.parentElement ?? node;
+            target.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+            const box = range?.getClientRects()[0];
+            if (box) frame.contentWindow.scrollBy({ top: box.top + box.height / 2 - frame.clientHeight / 2, behavior: "instant" });
+        }
+        for (const card of $("comments").querySelectorAll(".thread")) {
+            const current = card.id === `thread-${key}`;
+            card.classList.toggle("current", current);
+            const show = card.querySelector(".thread-jump");
+            if (current) show?.setAttribute("aria-current", "true");
+            else show?.removeAttribute("aria-current");
+        }
+        paint(threads);
         if (toCard) {
+            if (!document.getElementById(`thread-${key}`)) {
+                setMode(true);
+                $("thread-filter").value = "all";
+                render(true);
+            }
             const card = document.getElementById(`thread-${key}`);
             card?.focus({ preventScroll: true });
             card?.scrollIntoView({ block: "nearest" });
@@ -263,8 +313,19 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             row.append(reply.url ? link(reply.author ?? "GitHub", reply.url) : element("p", reply.author, "meta"), element("p", reply.body, "body"));
             card.append(row);
         }
-        if (thread.placement) card.append(button("Show in document", () => jump(thread.key, false)));
-        else card.append(element("p", `Not pinned${thread.path ? ` · ${thread.path}:${thread.originalLine ?? thread.line ?? "file"}` : " · select a current passage to re-anchor"}`, "hint"));
+        if (thread.placement) {
+            card.classList.add("thread-anchored");
+            const show = button("Show in document", () => jump(thread.key, false));
+            show.className = "thread-jump";
+            if (active === thread.key) show.setAttribute("aria-current", "true");
+            card.append(show);
+            card.addEventListener("click", event => {
+                if (event.target.closest("button,a,input,label,textarea,select,summary")) return;
+                const text = window.getSelection();
+                if (text?.isCollapsed === false && card.contains(text.anchorNode)) return;
+                jump(thread.key, false);
+            });
+        } else card.append(element("p", `Not pinned${thread.path ? ` · ${thread.path}:${thread.originalLine ?? thread.line ?? "file"}` : " · select a current passage to re-anchor"}`, "hint"));
         if (thread.note?.url) card.append(link("Open conversation note", thread.note.url));
         const more = element("details", undefined, "thread-tools");
         more.append(element("summary", "Thread actions"));
@@ -448,8 +509,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         notice("Review batch queued. Keep reading or adding comments while Copilot works.");
     }
     async function startOrReanchor() {
-        if (!editingAnchor) { startComposer(); return; }
         noteSelection();
+        if (!editingAnchor) { startComposer(selection); return; }
         if (!selection) throw new Error("Select a current passage to re-anchor.");
         await call("thread-update", { ...selection, id: editingAnchor, action: "reanchor" });
         editingAnchor = null; $("selection-comment").textContent = "Comment on selection"; await update(true);
@@ -460,6 +521,24 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         }
     }
     document.addEventListener("keydown", shortcut);
+    document.addEventListener("pointerdown", event => {
+        if (!$("selection-menu").contains(event.target)) closeSelectionMenu();
+    });
+    document.addEventListener("scroll", () => closeSelectionMenu(), { passive: true });
+    $("selection-menu").addEventListener("keydown", event => {
+        if (event.key === "Escape" || event.key === "Tab") {
+            event.preventDefault();
+            closeSelectionMenu(true);
+        }
+    });
+    $("context-comment").addEventListener("click", run(() => {
+        const selected = contextSelection;
+        closeSelectionMenu();
+        if (selected) {
+            if ($("comment-composer").hidden) focusOrigin = selected.origin;
+            startComposer(selected.anchor);
+        }
+    }));
     $("selection-comment").addEventListener("click", run(startOrReanchor));
     $("new-comment").addEventListener("click", run(startOrReanchor));
     $("cancel-comment").addEventListener("click", closeComposer);
@@ -534,6 +613,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         update, loadRemote, noteSelection,
         hasUnsaved: () => !$("comment-composer").hidden && !!$("comment-body").value,
         clear() {
+            closeSelectionMenu();
             selection = null; editingAnchor = null; active = null; snapshot = null; checked.clear(); signature = ""; conversationSignature = "";
             $("comment-composer").hidden = true; $("comment-body").value = ""; composerAnchor = null;
             replyInputs.clear(); chosenEdits.clear(); document.querySelector(".reply-review")?.remove();
@@ -544,11 +624,14 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             const doc = frame.contentDocument;
             if (!doc || mountedDoc === doc) return;
             mountedDoc = doc;
+            closeSelectionMenu();
+            doc.addEventListener("contextmenu", openSelectionMenu);
+            doc.addEventListener("pointerdown", () => closeSelectionMenu());
             doc.addEventListener("selectionchange", noteSelection);
             doc.addEventListener("mouseup", noteSelection);
             doc.addEventListener("focusin", noteSelection);
             doc.addEventListener("keydown", shortcut);
-            frame.contentWindow.addEventListener("scroll", paintMargin, { passive: true });
+            frame.contentWindow.addEventListener("scroll", () => { closeSelectionMenu(); paintMargin(); }, { passive: true });
             resizeObserver?.disconnect();
             resizeObserver = new ResizeObserver(paintMargin);
             resizeObserver.observe(doc.documentElement);

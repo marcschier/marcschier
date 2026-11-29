@@ -95,7 +95,7 @@
       </section>
       <section id="tab-help" class="tab drawer" hidden aria-label="Workflow guide">
         <div class="inline"><h2>Review workflow</h2><button data-close-drawer>Close</button></div>
-        <details class="workflow" open><summary>Read and comment</summary><p>Select text and choose <strong>New comment</strong> or press Ctrl+Alt+M. Ctrl+Enter saves a local draft. Select a margin marker to open its thread, or use All threads to see resolved or unplaced comments. Drag the divider or use its arrow keys to resize.</p></details>
+        <details class="workflow" open><summary>Read and comment</summary><p>Right-click selected text and choose <strong>New comment</strong>, or press Ctrl+Alt+M. Ctrl+Enter saves a local draft. Click a comment to jump to its text, or select a margin marker to open its thread. Use All threads to see resolved or unplaced comments. Drag the divider or use its arrow keys to resize.</p></details>
         <details class="workflow"><summary>Link, stage, and submit</summary><p>After the first draft, link an existing open PR or explicitly open a draft PR. Stage local drafts and review their placement before submitting. Generated, stale, and out-of-diff selections stay local unless you explicitly post a PR conversation note. They never become fake inline threads.</p></details>
         <details class="workflow"><summary>Address comments and reply</summary><p>Use Address selected or Address all open once for a set of threads. Review outcomes in Activity. Accept compatible local changes, publish them separately, and approve ready replies in one step. Resolve or reopen threads yourself.</p></details>
         <details class="workflow"><summary>Ask about or edit source</summary><p>Use Edit or ask, or a source pencil. Stage manual draft keeps Markdown local. You can Ask follow-up or Request change from answer in Activity. Rewrites need acceptance. Generated content is read-only. Undo guards against overwriting external edits.</p></details>
@@ -105,6 +105,9 @@
       </section>
     </aside>
   </main>
+  <div id="selection-menu" role="menu" aria-label="Selected text" hidden>
+    <button id="context-comment" role="menuitem">New comment</button>
+  </div>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">Confirm action</h2><p id="confirm-text"></p><div class="inline"><button id="confirm-cancel">Cancel</button><button id="confirm-yes" class="primary">Confirm</button></div></dialog>
 </body>
 </html>

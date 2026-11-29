@@ -23,12 +23,12 @@ renderer when the publisher or map is unavailable.
 
 ## Review a specification
 
-1. **Read and comment.** Select text in the rendered page, then choose
-   **New comment** or press Ctrl+Alt+M. You can also focus a section or place
+1. **Read and comment.** Right-click selected text in the rendered page and choose
+   **New comment**, or press Ctrl+Alt+M. You can also focus a section or place
    the caret in it. Ctrl+Enter saves the draft locally; Escape returns to the
    document. Switch between **In context** for margin notes and **All threads**
-   to see resolved or unplaced threads. Select a marker or **Show in document**
-   to jump to the anchor. The pane splitter supports both pointer and keyboard
+   to see resolved or unplaced threads. Click a comment or choose **Show in
+   document** to jump to its anchor. The pane splitter supports both pointer and keyboard
    resizing.
 2. **Link a PR.** After the first draft, the canvas suggests linking an existing
    open PR or opening a draft PR. You can defer this and keep commenting. Linking

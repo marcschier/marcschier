@@ -167,17 +167,46 @@ test("rendered comments, reader position, and question-to-edit flow work through
     assert.equal(await evaluate(`${win}.CSS.highlights.get('review-selection').size`), 1);
     assert.equal(workspace.state.reviews.Demo.drafts[0].anchor.quote, "Paragraph 0");
     await evaluate("document.getElementById('keep-drafting').click()");
-    await evaluate(`(() => {
-        const doc = ${doc}, range = doc.createRange(); range.selectNodeContents(doc.querySelector('#sec_1 p'));
+    const clickPoint = await evaluate(`(() => {
+        const doc = ${doc}, range = doc.createRange(), paragraph = doc.querySelector('#sec_8 p');
+        paragraph.scrollIntoView({block:'center', behavior:'instant'});
+        range.selectNodeContents(paragraph);
         const selection = ${win}.getSelection(); selection.removeAllRanges(); selection.addRange(range);
         doc.dispatchEvent(new Event('selectionchange'));
-        document.getElementById('new-comment').click();
-        document.getElementById('comment-body').value = 'Second comment without waiting';
-        document.getElementById('save-comment').click();
+        const frame = document.getElementById('document'), outer = frame.getBoundingClientRect(), rect = range.getClientRects()[0];
+        return {x:outer.left + frame.clientLeft + rect.left + rect.width / 2, y:outer.top + frame.clientTop + rect.top + rect.height / 2};
     })()`);
+    const rightClick = async () => {
+        await rpc("Input.dispatchMouseEvent", { type: "mousePressed", button: "right", buttons: 2, clickCount: 1, ...clickPoint });
+        await rpc("Input.dispatchMouseEvent", { type: "mouseReleased", button: "right", buttons: 0, clickCount: 1, ...clickPoint });
+    };
+    await rightClick();
+    await until(() => evaluate("document.activeElement.id === 'context-comment'"));
+    await rpc("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+    assert.equal(await evaluate("document.getElementById('selection-menu').hidden"), true);
+    await evaluate(`(() => {
+        const doc = ${doc}, range = doc.createRange(); range.selectNodeContents(doc.querySelector('#sec_8 p'));
+        const selection = ${win}.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    })()`);
+    await rightClick();
+    await until(() => evaluate("!document.getElementById('selection-menu').hidden"));
+    await evaluate(`${win}.getSelection().removeAllRanges(); document.getElementById('context-comment').click()`);
+    assert.equal(await evaluate("document.activeElement.id"), "comment-body");
+    assert.equal(await evaluate("document.getElementById('comment-quote').textContent"), "Paragraph 8 explains a requirement.");
+    await evaluate("document.getElementById('comment-body').value = 'Second comment without waiting'; document.getElementById('save-comment').click()");
     await until(() => evaluate("document.getElementById('comments').innerText.includes('Second comment without waiting')"));
     assert.equal(await evaluate("document.getElementById('pr-panel').hidden"), true, "Later comments do not reopen the PR prompt");
     assert.equal(workspace.state.requests.length, 0, "Draft comments dispatch no agent work");
+    await evaluate(`${win}.scrollTo(0, 0); [...document.querySelectorAll('#comments .thread .body')].find(p => p.textContent === 'Second comment without waiting').click()`);
+    const jumped = await evaluate(`(() => {
+        const frame = document.getElementById('document'), active = document.querySelector('#comments .thread.current');
+        const range = ${win}.CSS.highlights.get('review-selection').values().next().value;
+        const box = range.getClientRects()[0];
+        return {selected:active.querySelector('.body').textContent, quote:range.toString(), offset:Math.abs(box.top + box.height / 2 - frame.clientHeight / 2)};
+    })()`);
+    assert.equal(jumped.selected, "Second comment without waiting");
+    assert.equal(jumped.quote, "Paragraph 8 explains a requirement.");
+    assert(jumped.offset <= 2, "The selected text, not just its section, should be centered in the reader");
     await evaluate("document.querySelector('[data-tab=help]').click()");
     assert.equal(await evaluate("document.getElementById('tab-help').hidden"), false);
     assert.equal(await evaluate("document.querySelectorAll('#tab-help details').length"), 7);
