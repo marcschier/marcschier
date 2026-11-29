@@ -1,7 +1,9 @@
+import { reviewUI } from "./review-ui.js";
+
 const $ = id => document.getElementById(id);
 const token = location.pathname.split("/")[1];
 const base = `/${token}/`;
-let state, preview, selected, discussion, threadRoot, draftsSignature = "", currentSpec, busy = false;
+let state, preview, selected, draftsSignature = "", currentSpec, busy = false;
 let renderedPreview, renderedSpec, restorePosition;
 const readerPositions = new Map();
 const frame = $("document");
@@ -18,7 +20,7 @@ function sizePanel(width = panelWidth) {
     layout.style.setProperty("--review-panel-width", `${clamped}px`);
     divider.setAttribute("aria-valuemax", String(max));
     divider.setAttribute("aria-valuenow", String(clamped));
-    divider.setAttribute("aria-valuetext", `Editing panel ${clamped} pixels wide`);
+    divider.setAttribute("aria-valuetext", `Comments pane ${clamped} pixels wide`);
     return clamped;
 }
 function finishPanelDrag() {
@@ -108,7 +110,8 @@ function restoreReader(position) {
 function notice(message, error = false) { $("notice").textContent = message; $("notice").classList.toggle("error", error); }
 function tab(name) {
     document.querySelectorAll(".tab").forEach(item => { item.hidden = item.id !== `tab-${name}`; });
-    document.querySelectorAll("[data-tab]").forEach(item => item.classList.toggle("active", item.dataset.tab === name));
+    document.querySelectorAll("[data-tab]").forEach(item => item.setAttribute("aria-expanded", String(item.dataset.tab === name)));
+    if (name) $(`tab-${name}`)?.scrollIntoView({ block: "nearest" });
 }
 async function api(action, input = {}) {
     const response = await fetch(`${base}api/${action}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Review-Key": token }, body: JSON.stringify(input) });
@@ -157,7 +160,6 @@ async function build() {
     if (busy) return;
     busy = true; $("build").disabled = true;
     $("spec").disabled = true;
-    for (const thread of discussion?.threads ?? []) thread.canPin = false;
     notice("Rendering with the repository's pinned specification publisher...");
     try {
         preview = await api("build", { spec: currentSpec });
@@ -166,7 +168,7 @@ async function build() {
         $("selection-meta").textContent = "Highlight rendered text or click a source pencil.";
         $("quote").hidden = true;
         if (renderedSpec && !frame.hidden) readerPositions.set(renderedSpec, captureReader());
-        $("welcome").hidden = true; frame.hidden = false;
+        $("welcome").hidden = true; $("paper").hidden = frame.hidden = false;
         restorePosition = readerPositions.get(currentSpec);
         await new Promise((resolve, reject) => {
             const loaded = () => { clearTimeout(timer); resolve(); };
@@ -175,10 +177,12 @@ async function build() {
             frame.src = `${base}render/${encodeURIComponent(currentSpec)}/index.html?v=${Date.now()}`;
         });
         $("preview-status").textContent = `Built ${new Date(preview.built).toLocaleTimeString()}`;
-        notice("Preview ready. Select text to propose a rewrite; click a source pencil to edit its Markdown block.");
+        await review.update(true);
+        notice("Preview ready. Select text to add a comment or edit the source.");
     } catch (error) {
         preview = null; $("preview-status").textContent = "Build failed - preview not editable";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
+        $("new-comment").disabled = $("selection-comment").disabled = $("edit-selection").disabled = true;
         throw error;
     } finally { busy = false; $("build").disabled = false; $("spec").disabled = false; await refresh(); }
 }
@@ -209,17 +213,8 @@ frame.addEventListener("load", run(async () => {
     const doc = frame.contentDocument;
     if (!doc || !preview) return;
     renderedPreview = preview; renderedSpec = currentSpec;
-    doc.addEventListener("mouseup", run(async () => {
-        const selection = frame.contentWindow.getSelection();
-        if (!selection || selection.isCollapsed || !selection.toString().trim()) return;
-        const anchor = mapped(selection.anchorNode);
-        if (!anchor || anchor !== mapped(selection.focusNode)) { notice("Select text within one mapped clause, table or figure.", true); return; }
-        await select(anchor, selection.toString());
-    }));
     doc.addEventListener("click", run(async event => {
         const source = event.target.closest("a.src");
-        const badge = event.target.closest("[data-thread-id]");
-        if (badge) { event.preventDefault(); tab("comments"); document.getElementById(`thread-${badge.dataset.threadId}`)?.scrollIntoView({ block: "center" }); return; }
         if (source) {
             event.preventDefault();
             const anchor = mapped(source);
@@ -235,29 +230,10 @@ frame.addEventListener("load", run(async () => {
             else notice("This link leaves the specification. Open the corresponding specification using the selector.");
         }
     }));
-    decorateComments();
+    review.mount();
     restoreReader(restorePosition);
     restorePosition = null;
 }));
-function decorateComments() {
-    const doc = frame.contentDocument;
-    if (!doc || !preview) return;
-    const position = captureReader();
-    doc.querySelectorAll("[data-thread-id]").forEach(node => node.remove());
-    for (const thread of discussion?.threads ?? []) {
-        if (thread.outdated || !thread.canPin || thread.side === "LEFT" || !thread.line) continue;
-        const candidates = Object.entries(preview.map).filter(([, value]) => value.file === thread.path && value.line <= thread.line && (value.endLine ?? value.line) >= thread.line);
-        candidates.sort((a, b) => ((a[1].endLine ?? a[1].line) - a[1].line) - ((b[1].endLine ?? b[1].line) - b[1].line));
-        const owner = doc.getElementById(candidates[0]?.[0]);
-        if (!owner) continue;
-        const badge = doc.createElement("button");
-        badge.textContent = `PR comment: ${thread.author}`;
-        badge.dataset.threadId = String(thread.id);
-        badge.title = thread.body.slice(0, 300);
-        (owner.querySelector("h2,h3,h4,h5,h6,figcaption,caption") ?? owner).append(badge);
-    }
-    restoreReader(position);
-}
 async function requestEdit(manual) {
     if (!selected || selected.generated) throw new Error("Select authored Markdown first.");
     const instruction = manual ? "Manual source edit" : $("instruction").value.trim();
@@ -345,48 +321,34 @@ async function renderDrafts() {
         input?.setSelectionRange(...caret);
     }
 }
-async function loadComments() {
-    notice("Loading GitHub PR comments...");
-    discussion = await api("comments");
-    const info = $("pr-info");
-    info.replaceChildren();
-    if (discussion.pr) info.append(link(`#${discussion.pr.number}: ${discussion.pr.title}`, discussion.pr.url), element("p", discussion.note, "hint"));
-    else info.textContent = "No open PR for this branch. Accept an edit, rebuild, then Publish to PR to create one.";
-    const container = $("comments"); container.replaceChildren();
-    for (const thread of discussion.threads) {
-        const card = element("article", undefined, "card"); card.id = `thread-${thread.id}`;
-        card.append(link(`${thread.author} | ${thread.path}:${thread.line ?? thread.originalLine ?? "file"}`, thread.url));
-        if (thread.outdated || thread.side === "LEFT") card.append(element("p", "Outdated or deletion-side: not pinned to current prose.", "hint"));
-        else if (!thread.canPin) card.append(element("p", "Local source differs from the PR: not pinned until published or synced.", "hint"));
-        card.append(element("p", thread.body, "body"));
-        for (const reply of thread.replies) { const node = element("div", undefined, "reply"); node.append(element("p", reply.author, "meta"), element("p", reply.body, "body")); card.append(node); }
-        card.append(button("Reply", () => { threadRoot = thread.id; $("comment-kind").value = "reply"; $("reply-target").textContent = `Replying to ${thread.author} on ${thread.path}`; $("comment-body").focus(); }));
-        card.append(button("Go to source", async () => {
-            if (!preview) throw new Error("Build a preview first.");
-            if (thread.outdated || !thread.canPin || thread.side === "LEFT") throw new Error("This thread is not anchored to the current source. Its original discussion is available on GitHub.");
-            const candidates = Object.entries(preview.map).filter(([, value]) => value.file === thread.path && value.line <= thread.line && (value.endLine ?? value.line) >= thread.line);
-            candidates.sort((a, b) => ((a[1].endLine ?? a[1].line) - a[1].line) - ((b[1].endLine ?? b[1].line) - b[1].line));
-            if (!candidates.length) throw new Error("Comment is outside this specification's source map.");
-            frame.contentDocument.getElementById(candidates[0][0])?.scrollIntoView({ block: "center" });
-            await select(candidates[0][0]);
-            $("instruction").value = `Address this review comment. Explain the proposed change:\n\n${thread.body}`;
-        }));
-        container.append(card);
-    }
-    for (const item of [...discussion.conversation, ...discussion.reviews]) {
-        const card = element("article", undefined, "card"); card.append(link(`${item.author}${item.state ? ` | ${item.state}` : ""}`, item.url), element("p", item.body, "body")); container.append(card);
-    }
-    decorateComments(); notice("PR comments refreshed.");
-}
-document.querySelectorAll("[data-tab]").forEach(node => node.addEventListener("click", () => tab(node.dataset.tab)));
+const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
+    getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build });
+document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
+    tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
+    if (node.closest("details")) node.closest("details").open = false;
+}));
+document.querySelectorAll("[data-close-drawer]").forEach(node => node.addEventListener("click", () => {
+    const active = document.querySelector("[data-tab][aria-expanded=true]");
+    tab(null);
+    (active?.closest(".overflow")?.querySelector("summary") ?? active)?.focus();
+}));
+$("edit-selection").addEventListener("click", run(async () => {
+    const selection = review.noteSelection();
+    if (!selection || selection.across || !selection.element) throw new Error("Select within one mapped clause, table or figure to edit.");
+    await select(selection.element, selection.quote);
+    (selected.generated ? $("instruction") : $("source")).focus();
+}));
 document.querySelectorAll("[data-instruction]").forEach(node => node.addEventListener("click", () => { $("instruction").value = node.dataset.instruction; }));
-$("build").addEventListener("click", run(async () => { await build(); if (discussion) await loadComments(); }));
+$("build").addEventListener("click", run(async () => { await build(); await review.loadRemote(); }));
 $("spec").addEventListener("change", run(async () => {
+    if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }
     if (renderedSpec) readerPositions.set(renderedSpec, captureReader());
     currentSpec = $("spec").value; preview = null; selected = null;
-    frame.hidden = true; $("welcome").hidden = false;
+    review.clear();
+    $("paper").hidden = frame.hidden = true; $("welcome").hidden = false;
     $("source").value = ""; $("source").disabled = true; $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     $("preview-status").textContent = "Build this specification to edit";
+    await review.update(true); await review.loadRemote();
 }));
 $("rewrite").addEventListener("click", run(() => requestEdit(false)));
 $("ask").addEventListener("click", run(askSelection));
@@ -401,17 +363,6 @@ $("publish").addEventListener("click", run(async () => {
 }));
 $("open-target").addEventListener("click", run(async () => {
     await api("operation", { kind: "open-target", target: $("target").value }); tab("drafts"); await refresh(); notice("Opening request queued in Copilot. This checkout stays unchanged.");
-}));
-$("refresh-comments").addEventListener("click", run(loadComments));
-$("post-comment").addEventListener("click", run(async () => {
-    if (!discussion?.pr) throw new Error("Refresh PR comments first; an open PR is required.");
-    const kind = $("comment-kind").value;
-    if (kind === "reply" && !threadRoot) throw new Error("Choose Reply on a thread first.");
-    if (kind === "inline" && !selected) throw new Error("Select the changed source text first.");
-    if (!$("comment-body").value.trim()) throw new Error("Write a comment first.");
-    if (!await confirmAction("Post this comment to GitHub?", `Post as your authenticated GitHub account to PR #${discussion.pr.number}. This is not a local draft.`)) return;
-    await api("comment", { kind, body: $("comment-body").value, prNumber: discussion.pr.number, rootId: threadRoot, ...(kind === "inline" ? { spec: currentSpec, anchor: selected.anchor, quote: selected.quote, sourceHash: selected.sourceHash } : {}) });
-    $("comment-body").value = ""; await loadComments(); notice("Comment posted to GitHub.");
 }));
 $("insert-anchor").addEventListener("click", () => {
     if (!selected || selected.generated || !$("anchors").value) return;
@@ -434,7 +385,7 @@ run(async () => {
     currentSpec = new URLSearchParams(location.search).get("spec") ?? state.specs[0].name;
     for (const spec of state.specs) $("spec").add(new Option(`${spec.number} - ${spec.name}`, spec.name));
     $("spec").value = currentSpec;
-    setInterval(() => { if (!busy && !document.hidden) refresh().catch(error => notice(error.message, true)); }, 2500);
-    await build();
-    await loadComments();
+    setInterval(() => { if (!busy && !document.hidden) Promise.all([refresh(), review.update()]).catch(error => notice(error.message, true)); }, 1800);
+    await review.update();
+    try { await build(); } finally { await review.loadRemote(); }
 })();

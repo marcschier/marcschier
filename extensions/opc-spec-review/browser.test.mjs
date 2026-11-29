@@ -13,7 +13,7 @@ async function until(fn, timeout = 15000) {
     while (Date.now() < end) { const result = await fn(); if (result) return result; await sleep(40); }
     throw new Error("Browser condition timed out.");
 }
-test("reader position, manual drafts, and question-to-edit flow work through the canvas UI", async t => {
+test("rendered comments, reader position, and question-to-edit flow work through the canvas UI", async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-browser-"));
     const profile = path.join(root, "browser");
     await mkdir(path.join(root, "source", "Demo"), { recursive: true });
@@ -25,6 +25,7 @@ test("reader position, manual drafts, and question-to-edit flow work through the
     let renders = 0, failBuild = false;
     workspace.command = async (program, args) => {
         if (program === "git" && args[0] === "branch") return "feature\n";
+        if (program === "git" && args[0] === "rev-parse") return "synthetic-head\n";
         assert.equal(program, "dotnet");
         if (failBuild) throw new Error("Deliberate publisher failure");
         const map = {};
@@ -46,7 +47,6 @@ test("reader position, manual drafts, and question-to-edit flow work through the
         await writeFile(path.join(root, "_work", "docs", "Demo", "test.stsmap.json"), JSON.stringify({ schema: 1, map }));
         return "Rendered fixture.";
     };
-    workspace.comments = async () => ({ pr: null, threads: [], conversation: [], reviews: [] });
     const server = await startServer(workspace, "Demo", "browser-test");
     const browser = spawn(process.env.REVIEW_TEST_BROWSER ?? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", [
         "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
@@ -148,12 +148,42 @@ test("reader position, manual drafts, and question-to-edit flow work through the
     await rpc("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
     await checkLight();
     await rpc("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await evaluate(`(() => {
+        const doc = ${doc}, text = doc.querySelector('#sec_0 p').firstChild;
+        const range = doc.createRange(); range.setStart(text, 0); range.setEnd(text, 11);
+        const selection = ${win}.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        doc.dispatchEvent(new Event('selectionchange'));
+        doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, altKey: true, bubbles: true }));
+    })()`);
+    assert.equal(await evaluate("document.activeElement.id"), "comment-body");
+    assert.equal(await evaluate("document.getElementById('tab-edit').hidden"), true);
+    await evaluate(`(() => {
+        const input = document.getElementById('comment-body');
+        input.value = 'Can we clarify this example?';
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    })()`);
+    await until(() => evaluate("document.getElementById('comments').innerText.includes('Can we clarify this example?')"));
+    assert.equal(await evaluate("document.getElementById('pr-panel').hidden"), false, "The first saved comment suggests a PR");
+    assert.equal(await evaluate(`${win}.CSS.highlights.get('review-selection').size`), 1);
+    assert.equal(workspace.state.reviews.Demo.drafts[0].anchor.quote, "Paragraph 0");
+    await evaluate("document.getElementById('keep-drafting').click()");
+    await evaluate(`(() => {
+        const doc = ${doc}, range = doc.createRange(); range.selectNodeContents(doc.querySelector('#sec_1 p'));
+        const selection = ${win}.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        doc.dispatchEvent(new Event('selectionchange'));
+        document.getElementById('new-comment').click();
+        document.getElementById('comment-body').value = 'Second comment without waiting';
+        document.getElementById('save-comment').click();
+    })()`);
+    await until(() => evaluate("document.getElementById('comments').innerText.includes('Second comment without waiting')"));
+    assert.equal(await evaluate("document.getElementById('pr-panel').hidden"), true, "Later comments do not reopen the PR prompt");
+    assert.equal(workspace.state.requests.length, 0, "Draft comments dispatch no agent work");
     await evaluate("document.querySelector('[data-tab=help]').click()");
     assert.equal(await evaluate("document.getElementById('tab-help').hidden"), false);
     assert.equal(await evaluate("document.querySelectorAll('#tab-help details').length"), 7);
     await evaluate("document.querySelectorAll('#tab-help details').forEach(d=>d.open=true)");
-    for (const name of ["Stage manual draft", "Ask follow-up", "Request change from answer", "Post to GitHub...", "Publish to PR...", "Open in separate session", "Publisher diagnostics"]) {
-        assert(await evaluate(`document.getElementById('tab-help').innerText.includes(${JSON.stringify(name)})`), `Missing help for ${name}`);
+    for (const name of ["Stage manual draft", "Ask follow-up", "Request change from answer", "stage local drafts", "Publish source edits...", "Open in separate session", "Publisher diagnostics"]) {
+        assert(await evaluate(`document.getElementById('tab-help').innerText.toLowerCase().includes(${JSON.stringify(name.toLowerCase())})`), `Missing help for ${name}`);
     }
     await evaluate("document.querySelector('[data-tab=edit]').click()");
     await evaluate(`${win}.scrollTo(0, 6500)`);
