@@ -48,8 +48,18 @@ try {
             const batch = await workspace.review.readBatch(batchId);
             for (const [index, item] of batch.items.entries()) {
                 await new Promise(resolve => setTimeout(resolve, 600));
-                await workspace.review.reportBatch({ batchId, itemId: item.itemId, attempt: batch.attempt,
-                    outcome: "reply", body: `Demo outcome ${index + 1}: addressed in discussion. No source change proposed.` });
+                const ids = { batchId, itemId: item.itemId, attempt: batch.attempt };
+                if (item.rule) {
+                    const source = await workspace.source(file);
+                    await workspace.review.reportBatch({ ...ids, outcome: "rule", body: "Reviewed all four clauses for the synthetic example terminology.",
+                        rule: { group: "Terminology", title: "Use status request consistently", issue: "Different terms can imply different operations.",
+                            change: "Use status request when referring to the operation that retrieves a current device state.",
+                            before: "The operator sends a state query.", after: "The operator sends a status request." },
+                        edits: source.includes("An operator can request the state of a device before initiating maintenance.") ? [{
+                            file, before: "An operator can request the state of a device before initiating maintenance.",
+                            after: "An operator can send a status request before initiating maintenance.",
+                        }] : [] });
+                } else await workspace.review.reportBatch({ ...ids, outcome: "reply", body: `Demo outcome ${index + 1}: addressed in discussion. No source change proposed.` });
             }
         })().catch(error => process.stderr.write(`${error.message}\n`));
         return "demo-batch";

@@ -13,13 +13,15 @@ const actions = [
         const result = await workspace.build(input.spec);
         return { spec: result.name, built: result.built, locations: Object.keys(result.map).length, output: result.output };
     }],
-    ["read_request", "Read a persisted selection, question or edit instruction, source range and discussion context.", object({ requestId: string }, ["requestId"]), input => workspace.readRequest(input.requestId)],
+    ["read_request", "Read the selection, edit instruction, source range, and repository editorial rules.", object({ requestId: string }, ["requestId"]), input => workspace.readRequestWithRules(input.requestId)],
     ["propose_edit", "Return replacement Markdown for the complete original range in read_request. This only stages a proposal; the user accepts it.", object({ requestId: string, replacement: { type: "string" }, explanation: string }, ["requestId", "replacement", "explanation"]), input => workspace.propose(input)],
     ["report_request", "Answer a selection question, report a failed rewrite, or report a requested GitHub operation's result.", object({ requestId: string, message: string, failed: { type: "boolean" } }, ["requestId", "message"]), input => workspace.report(input)],
     ["read_batch", "Read the frozen targets of an editor-started comment batch.", object({ batchId: string }, ["batchId"]), input => workspace.review.readBatch(input.batchId)],
     ["report_batch", "Stage one item outcome; never apply changes or post a reply.", object({
-        batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "reply", "blocked"] },
+        batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "reply", "blocked", "rule"] },
         body: string, replacement: { type: "string" },
+        rule: object({ group: string, title: string, issue: string, change: string, before: string, after: string }, ["group", "title", "issue", "change", "before", "after"]),
+        edits: { type: "array", maxItems: 250, items: object({ file: string, before: string, after: { type: "string" } }, ["file", "before", "after"]) },
     }, ["batchId", "attempt", "itemId", "outcome", "body"]), input => workspace.review.reportBatch(input)],
 ];
 
