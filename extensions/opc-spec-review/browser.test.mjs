@@ -348,5 +348,90 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.equal(record.pr, null);
         assert.equal(await evaluate("document.getElementById('batches').textContent.includes('Review prepared replies')"), false);
     });
+    const threadAction = (key, action) => evaluate(`(() => {
+        const card = document.getElementById(${JSON.stringify(`thread-${key}`)});
+        const control = [...card.querySelectorAll('.thread-meta button')].find(button => button.textContent === ${JSON.stringify(action)});
+        control.click();
+    })()`);
+    const collapsed = key => evaluate(`document.getElementById(${JSON.stringify(`thread-${key}`)})?.querySelector('.thread-content').hidden`);
+    await t.test("local comments collapse to a one-line bar, resolve closed, and unresolve open", async () => {
+        const spec = "Demo", body = "A long first line of commentary that should fit in the compact thread bar. ".repeat(4) + "\nPrivate follow-up detail.";
+        const draft = await workspace.review.saveDraft({ spec, body, element: "sec_7", quote: "Paragraph 6",
+            fingerprint: workspace.previews.get(spec).fingerprint });
+        const key = `local:${draft.id}`, card = `document.getElementById('thread-${key}')`;
+        await until(() => evaluate(`!!${card}`));
+        assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('.thread-actions button')].map(button => button.textContent)`), ["Reply", "Resolve"]);
+        await evaluate(`${card}.querySelector('.thread-toggle').click()`);
+        assert.equal(await collapsed(key), true);
+        assert.deepEqual(await evaluate(`(() => {
+            const toggle = ${card}.querySelector('.thread-toggle'), summary = ${card}.querySelector('.thread-summary');
+            return [toggle.getAttribute('aria-expanded'), getComputedStyle(summary).whiteSpace, getComputedStyle(summary).textOverflow,
+                summary.scrollWidth > summary.clientWidth, ${card}.innerText.includes('Private follow-up detail.')];
+        })()`), ["false", "nowrap", "ellipsis", true, false]);
+        await evaluate("document.getElementById('context-view').click()");
+        await evaluate("document.getElementById('list-view').click()");
+        assert.equal(await collapsed(key), true, "Changing views should retain the collapse choice");
+        await evaluate(`${card}.querySelector('.thread-summary').click()`);
+        assert.equal(await collapsed(key), false);
+        await evaluate(`${card}.querySelector('.thread-toggle').click()`);
+        await threadAction(key, "Reply");
+        assert.equal(await collapsed(key), false);
+        assert.equal(await evaluate(`document.activeElement === ${card}.querySelector('textarea[aria-label="Reply to You"]')`), true);
+        await threadAction(key, "Resolve");
+        await until(() => collapsed(key));
+        assert.equal(workspace.state.reviews[spec].drafts.find(item => item.id === draft.id).resolved, true);
+        assert.equal(workspace.state.reviews[spec].pr, null);
+        await evaluate("document.getElementById('context-view').click()");
+        assert.equal(await collapsed(key), true);
+        await threadAction(key, "Unresolve");
+        await until(async () => await collapsed(key) === false);
+        assert.equal(workspace.state.reviews[spec].drafts.find(item => item.id === draft.id).resolved, false);
+    });
+
+    await t.test("linked thread resolution confirms and mutates GitHub before changing visibility", async () => {
+        const spec = "Demo", key = "github:visible", card = `document.getElementById('thread-${key}')`;
+        const desk = workspace.review;
+        const pr = { repo: "owner/repo", number: 9, id: "PR9", head: "synthetic-head", baseHead: "base-head", base: "main",
+            state: "open", url: "https://github.com/owner/repo/pull/9", title: "Test review" };
+        const remote = { id: "visible", rootId: 7, body: "A linked review comment.", replies: [], author: "Reviewer",
+            resolved: false, canResolve: true, canUnresolve: true };
+        const readOnly = { ...remote, id: "read-only", rootId: 8, canResolve: false, canUnresolve: false };
+        const writes = [];
+        let refuse = true;
+        desk.github.pull = async () => ({ ...pr });
+        desk.github.threads = async () => structuredClone([remote, readOnly]);
+        desk.github.discussion = async link => ({ pr: link, threads: await desk.github.threads(), conversation: [], reviews: [] });
+        workspace.api = async (endpoint, { query, variables }) => {
+            assert.equal(endpoint, "graphql");
+            const verb = query.match(/\b(resolveReviewThread|unresolveReviewThread)\(/)[1];
+            writes.push([verb, variables.id]);
+            if (refuse) return { errors: [{ message: "Resolution denied in fixture." }] };
+            remote.resolved = verb === "resolveReviewThread";
+            return { data: { [verb]: { thread: { id: remote.id, isResolved: remote.resolved } } } };
+        };
+        await desk.link(spec); await desk.refresh(spec);
+        await evaluate("document.getElementById('list-view').click()");
+        await until(() => evaluate(`!!${card}`));
+        assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('.thread-actions button')].map(button => button.textContent)`), ["Reply", "Resolve"]);
+        assert.equal(await evaluate(`[...document.getElementById('thread-github:read-only').querySelectorAll('.thread-actions button')].some(button => button.textContent === 'Resolve')`), false);
+        const confirm = async accept => {
+            await until(() => evaluate("document.getElementById('confirm-dialog').open"));
+            await evaluate(`document.getElementById('confirm-${accept ? "yes" : "cancel"}').click()`);
+        };
+        await threadAction(key, "Resolve"); await confirm(false);
+        assert.deepEqual(writes, []);
+        await threadAction(key, "Resolve"); await confirm(true);
+        await until(() => evaluate("document.getElementById('notice').textContent.includes('Resolution denied in fixture.')"));
+        assert.equal(await collapsed(key), false);
+        assert.equal(remote.resolved, false);
+        refuse = false;
+        await threadAction(key, "Resolve"); await confirm(true);
+        await until(() => collapsed(key));
+        assert.equal(remote.resolved, true);
+        await threadAction(key, "Unresolve"); await confirm(true);
+        await until(async () => await collapsed(key) === false);
+        assert.equal(remote.resolved, false);
+        assert.deepEqual(writes, [["resolveReviewThread", "visible"], ["resolveReviewThread", "visible"], ["unresolveReviewThread", "visible"]]);
+    });
     assert.deepEqual(exceptions, []);
 });

@@ -50,6 +50,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
     const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map(), questionInputs = new Map();
+    const collapsedThreads = new Map();
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
     const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.stale && !snapshot.needsRefresh;
@@ -291,6 +292,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("thread-filter").hidden = !value;
     }
 
+    function threadCollapsed(thread) {
+        const saved = collapsedThreads.get(`${getSpec()}:${thread.key}`);
+        return saved?.resolved === Boolean(thread.resolved) ? saved.collapsed : Boolean(thread.resolved);
+    }
+
     function labeledCheck(label, checked, onChange, labelClass = "") {
         const wrapper = element("label", undefined, `choice ${labelClass}`);
         const check = element("input"); check.type = "checkbox"; check.checked = checked;
@@ -315,16 +321,46 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const card = element("article", undefined, `card thread${active === thread.key ? " current" : ""}`);
         card.id = `thread-${thread.key}`; card.tabIndex = -1;
         const header = element("div", undefined, "inline thread-meta");
+        const body = element("div", undefined, "thread-content");
+        body.id = `${card.id}-content`;
+        const summary = element("span", plain(thread.body).slice(0, 160), "thread-summary");
         const label = thread.url ? link(thread.author ?? "GitHub", thread.url) : element("strong", thread.author);
-        header.append(label, element("span", `${status(thread)}${thread.resolved ? " · resolved" : ""}`, "badge"));
-        if (batchEligible(thread, open)) header.append(labeledCheck("Select", checked.has(thread.key), value => {
+        const toggle = button("", () => setCollapsed(!body.hidden));
+        toggle.className = "thread-toggle";
+        toggle.setAttribute("aria-controls", body.id);
+        const chevron = element("span");
+        chevron.setAttribute("aria-hidden", "true");
+        toggle.append(chevron, summary);
+        const setCollapsed = value => {
+            collapsedThreads.set(`${getSpec()}:${thread.key}`, { resolved: Boolean(thread.resolved), collapsed: value });
+            renderCollapsed(value);
+        };
+        function renderCollapsed(value) {
+            body.hidden = value;
+            card.classList.toggle("thread-collapsed", value);
+            chevron.textContent = value ? "▸" : "▾";
+            toggle.setAttribute("aria-expanded", String(!value));
+            const action = value ? "Expand comment" : "Collapse comment";
+            toggle.setAttribute("aria-label", `${action}: ${summary.textContent}`);
+            toggle.title = action;
+            summary.hidden = !value;
+            label.hidden = value;
+            badge.hidden = value && !thread.resolved;
+        }
+        const badge = element("span", thread.resolved ? "Resolved" : status(thread), "badge");
+        const preview = element("div", undefined, "thread-preview");
+        preview.append(toggle, label, badge);
+        const actions = element("div", undefined, "inline thread-actions");
+        header.append(preview, actions);
+        if (batchEligible(thread, open)) actions.append(labeledCheck("Select", checked.has(thread.key), value => {
             if (value) checked.add(thread.key); else checked.delete(thread.key);
             $("address-selected").disabled = !checked.size;
         }));
-        card.append(header);
+        card.append(header, body);
+        renderCollapsed(threadCollapsed(thread));
         const rule = thread.ruleStatus;
-        if (rule?.id || rule?.pending) card.append(element("p", rule.id ? `${rule.id}${rule.pending ? " · revision requested" : " · repository rule"}` : "New repository rule requested", "hint"));
-        if (rule?.error) card.append(element("p", rule.error, "hint"));
+        if (rule?.id || rule?.pending) body.append(element("p", rule.id ? `${rule.id}${rule.pending ? " · revision requested" : " · repository rule"}` : "New repository rule requested", "hint"));
+        if (rule?.error) body.append(element("p", rule.error, "hint"));
         if (rule && !thread.conversation && !thread.resolved && thread.state !== "submitting" && (thread.local || open)) {
             const mark = labeledCheck(rule.id ? `Revise ${rule.id}` : "Make this a rule", rule.pending, run(async value => {
                 try { await call("thread-rule", { key: thread.key, marked: value }); }
@@ -337,37 +373,37 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 mark.querySelector("input").disabled = true;
                 mark.title = "An external !rule directive already requested this action.";
             }
-            card.append(mark);
+            body.append(mark);
         }
-        if (thread.anchor?.quote) card.append(element("blockquote", thread.anchor.quote));
+        if (thread.anchor?.quote) body.append(element("blockquote", thread.anchor.quote));
         const original = thread.originalAnchor;
         if (original && original !== thread.anchor && (original.file !== thread.anchor?.file || original.line !== thread.anchor?.line || original.head !== thread.anchor?.head))
-            card.append(element("p", `Originally: ${original.file ?? "rendered text"}${original.line ? `:${original.line}` : ""}${original.head ? ` · ${original.head.slice(0, 12)}` : ""}`, "meta"));
-        card.append(element("p", thread.body, "body"));
+            body.append(element("p", `Originally: ${original.file ?? "rendered text"}${original.line ? `:${original.line}` : ""}${original.head ? ` · ${original.head.slice(0, 12)}` : ""}`, "meta"));
+        body.append(element("p", thread.body, "body"));
         for (const reply of thread.replies) {
             const row = element("div", undefined, "reply");
             row.append(reply.url ? link(reply.author ?? "GitHub", reply.url) : element("p", reply.author, "meta"), element("p", reply.body, "body"));
-            card.append(row);
+            body.append(row);
         }
         if (thread.placement) {
             card.classList.add("thread-anchored");
             const show = button("Show in document", () => jump(thread.key, false));
             show.className = "thread-jump";
             if (active === thread.key) show.setAttribute("aria-current", "true");
-            card.append(show);
-            card.addEventListener("click", event => {
+            body.append(show);
+            body.addEventListener("click", event => {
                 if (event.target.closest("button,a,input,label,textarea,select,summary")) return;
                 const text = window.getSelection();
                 if (text?.isCollapsed === false && card.contains(text.anchorNode)) return;
                 jump(thread.key, false);
             });
-        } else card.append(element("p", thread.anchor?.needsReanchor ? "The anchored text was edited. Select the current passage to re-anchor."
+        } else body.append(element("p", thread.anchor?.needsReanchor ? "The anchored text was edited. Select the current passage to re-anchor."
             : `Not pinned${thread.path ? ` · ${thread.path}:${thread.originalLine ?? thread.line ?? "file"}` : " · select a current passage to re-anchor"}`, "hint"));
-        if (thread.note?.url) card.append(link("Open conversation note", thread.note.url));
+        if (thread.note?.url) body.append(link("Open conversation note", thread.note.url));
         const more = element("details", undefined, "thread-tools");
         more.append(element("summary", "Thread actions"));
         const controls = element("div", undefined, "inline");
-        more.append(controls); card.append(more);
+        more.append(controls); body.append(more);
         if (batchEligible(thread, open)) controls.append(button("Ask Copilot to address...", () => address(false, [thread.key])));
         if (thread.local && ["draft", "staged"].includes(thread.state) && !thread.noteWrite) controls.append(button("Re-anchor", () => {
             editingAnchor = thread.root;
@@ -389,20 +425,13 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 if (!await confirmAction("Discard local comment?", "This removes the draft and its local replies.")) return;
                 await call("thread-update", { action: "discard", id: thread.root }); await update();
             }));
-            card.append(edit, save);
+            body.append(edit, save);
             if (open && thread.state === "staged") controls.append(button("Post this inline comment...", () => submit(thread.root)));
             if (open) controls.append(button("Post as PR conversation note...", async () => {
                 const preview = await call("note-preview", { id: thread.root });
                 if (!await confirmAction("Post a conversation note?", `Post as ${preview.viewer} on PR #${preview.pr.number}. This is not inline.\n\n${preview.body}`)) return;
                 await call("note-post", { id: thread.root, viewer: preview.viewer, revision: rev(preview.pr), body: preview.body, confirm: true });
                 await loadRemote();
-            }));
-        }
-        if (thread.state !== "submitting" && (thread.local || open && (thread.resolved ? thread.canUnresolve : thread.canResolve))) {
-            controls.append(button(thread.resolved ? "Reopen" : "Resolve", async () => {
-                if (!thread.local && !await confirmAction("Update this PR thread?", `${thread.resolved ? "Reopen" : "Resolve"} the thread on PR #${snapshot.pr.number}.`)) return;
-                await call("thread-resolve", { key: thread.key, resolved: !thread.resolved, confirm: !thread.local, revision: snapshot.pr && rev(snapshot.pr) });
-                if (thread.local) await update(); else await loadRemote();
             }));
         }
         if (!thread.resolved && (thread.local || open && thread.rootId) && !snapshot.threadWrites[thread.id]) {
@@ -418,12 +447,34 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 if (thread.local) await update(); else await loadRemote();
             });
             send.hidden = reply.hidden;
-            card.append(button("Reply", () => { reply.hidden = send.hidden = false; replyInputs.set(thread.key, reply.value); reply.focus(); }), reply, send);
-        } else if (snapshot.threadWrites[thread.id]) card.append(element("p", "Prior reply is not verified. Refresh GitHub before posting another reply.", "hint"));
-        for (const job of snapshot.batches) for (const item of job.items) {
-            if (item.key === thread.key || item.key === `local:${thread.localRoot}`) card.append(batchItem(job, item));
+            actions.append(button("Reply", () => {
+                if (body.hidden) setCollapsed(false);
+                reply.hidden = send.hidden = false; replyInputs.set(thread.key, reply.value); reply.focus();
+            }));
+            body.append(reply, send);
+        } else if (snapshot.threadWrites[thread.id]) body.append(element("p", "Prior reply is not verified. Refresh GitHub before posting another reply.", "hint"));
+        if (thread.state !== "submitting" && (thread.local || open && (thread.resolved ? thread.canUnresolve : thread.canResolve))) {
+            const action = thread.resolved ? "Unresolve" : "Resolve";
+            const resolve = button(action, async () => {
+                const spec = getSpec(), pr = snapshot.pr, resolved = !thread.resolved;
+                resolve.disabled = true;
+                try {
+                    if (!thread.local && !await confirmAction(`${action} this PR thread?`, `${action} the thread on PR #${pr.number}.`)) return;
+                    if (spec !== getSpec()) return;
+                    await call("thread-resolve", { key: thread.key, resolved, confirm: !thread.local, revision: pr && rev(pr) });
+                    if (spec !== getSpec()) return;
+                    collapsedThreads.set(`${spec}:${thread.key}`, { resolved, collapsed: resolved });
+                    if (listMode && $("thread-filter").value === (resolved ? "open" : "resolved")) $("thread-filter").value = "all";
+                    if (thread.local) await update(true); else await loadRemote(true);
+                    document.getElementById(card.id)?.querySelector(".thread-toggle")?.focus({ preventScroll: true });
+                } finally { resolve.disabled = false; }
+            });
+            actions.append(resolve);
         }
-        for (const item of snapshot.requests ?? []) if (item.commentId === thread.root) card.append(requestCard(item, questionInputs));
+        for (const job of snapshot.batches) for (const item of job.items) {
+            if (item.key === thread.key || item.key === `local:${thread.localRoot}`) body.append(batchItem(job, item));
+        }
+        for (const item of snapshot.requests ?? []) if (item.commentId === thread.root) body.append(requestCard(item, questionInputs));
         return card;
     }
 
@@ -442,7 +493,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const filter = $("thread-filter").value;
         const visible = listMode ? threads.filter(item => filter === "all" || filter === "resolved" && item.resolved ||
             filter === "open" && !item.resolved || filter === "local" && item.local)
-            : threads.filter(item => item.key === active || item.placement && !item.resolved);
+            : threads.filter(item => item.key === active || item.placement);
         const container = $("comments");
         const focus = document.activeElement;
         if (!force && container.contains(focus) && (focus.matches("textarea,input") || focus.closest("details[open]"))) return false;
@@ -602,10 +653,10 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             return card;
         }));
     }
-    async function loadRemote() {
+    async function loadRemote(force = false) {
         const id = ++remoteRequest, spec = getSpec(), value = await call("review-refresh");
         if (id !== remoteRequest || spec !== getSpec()) return;
-        await update();
+        await update(force === true);
         if (value.stale) notice(`GitHub refresh failed: ${value.stale}. Local drafts are unchanged.`, true);
     }
     async function address(all, keys = [...checked]) {

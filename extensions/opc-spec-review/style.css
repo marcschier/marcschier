@@ -55,7 +55,17 @@ aside { min-width: 0; overflow: auto; border-left: 1px solid var(--border-color-
 .thread-jump[aria-current] { color: var(--true-color-blue, #0969da); }
 #selection-menu { position: fixed; z-index: 4; min-width: 150px; padding: 4px; background: var(--background-color-default, #fff); border: 1px solid var(--border-color-default, #d1d9e0); border-radius: 6px; box-shadow: 0 3px 12px #0003; }
 #context-comment { width: 100%; text-align: left; }
-.thread-meta .choice { margin-inline-start: auto; }
+.thread-preview { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.thread-toggle { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 2px 6px; text-align: start; }
+.thread-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+.thread-actions { gap: 5px; margin-inline-start: auto; }
+.thread-actions button { padding: 2px 6px; }
+.thread.card.thread-collapsed { padding: 5px 8px; }
+.thread-collapsed .thread-meta, .thread-collapsed .thread-actions { flex-wrap: nowrap; }
+.thread-collapsed .thread-preview { flex: 1; }
+.thread-collapsed .thread-toggle { flex: 1; max-width: 100%; }
+.thread-collapsed .thread-actions { flex-shrink: 0; }
+.thread-collapsed .thread-actions .choice { white-space: nowrap; }
 .thread .thread-tools { margin-block: 7px; }
 .choice { display: inline-flex; gap: 5px; align-items: center; margin: 0; }
 .rule-mark { margin-top: 6px; }

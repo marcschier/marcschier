@@ -27,9 +27,10 @@ renderer when the publisher or map is unavailable.
    **New comment**, or press Ctrl+Alt+M. You can also focus a section or place
    the caret in it. Ctrl+Enter saves the draft locally; Escape returns to the
    document. Switch between **In context** for margin notes and **All threads**
-   to see resolved or unplaced threads. Click a comment or choose **Show in
-   document** to jump to its anchor. The pane splitter supports both pointer and keyboard
-   resizing.
+   to see resolved or unplaced threads. Use the chevron to collapse a comment
+   to a one-line summary or expand it again. Click the comment body or choose
+   **Show in document** to jump to its anchor. The pane splitter supports both
+   pointer and keyboard resizing.
 2. **Link a PR.** After the first draft, the canvas suggests linking an existing
    open PR or opening a draft PR. You can defer this and address drafts locally
    first. Linking checks the checkout and PR head; it does not post. Opening a
@@ -55,8 +56,11 @@ renderer when the publisher or map is unavailable.
    replies and approve them together. Replies go to their original GitHub
    threads; replies that have no remote root stay local. A reply claiming a
    fix is held until the accepted source is verified at the linked PR head.
-   Use **Resolve** or **Reopen** yourself. The canvas checks GitHub's permissions;
-   a completed batch never resolves a thread.
+   Use **Resolve** or **Unresolve** next to **Reply** on the comment. Resolving
+   collapses the thread; unresolving expands it. For linked GitHub threads,
+   these actions update the PR after confirmation and require GitHub permission.
+   Unposted drafts resolve only in the canvas. A completed batch never resolves
+   a thread.
 
 Use **Edit or ask** on a selection or click the publisher's source pencil to
 open the contextual Markdown editor. Questions and rewrite requests start a
