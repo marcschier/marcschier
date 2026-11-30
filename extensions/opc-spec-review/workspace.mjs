@@ -31,6 +31,31 @@ export function applyReplacement(text, request) {
     const replacement = request.replacement.replace(/\r\n|\r|\n/g, newline);
     return text.slice(0, request.start) + replacement + text.slice(request.end);
 }
+export function editSpan(before, { start, end, replacement }) {
+    replacement = replacement.replace(/\r\n|\r|\n/g, before.includes("\r\n") ? "\r\n" : "\n");
+    const original = before.slice(start, end);
+    let prefix = 0, suffix = 0;
+    while (prefix < Math.min(original.length, replacement.length) && original[prefix] === replacement[prefix]) prefix++;
+    const shared = Math.min(original.length, replacement.length);
+    while (suffix < shared &&
+        original[original.length - suffix - 1] === replacement[replacement.length - suffix - 1]) suffix++;
+    // Repeated text can make more than one minimal alignment valid. Use the submitted range in that case.
+    if (prefix + suffix > shared && original !== replacement) return { start, end, replacement };
+    suffix = Math.min(suffix, shared - prefix);
+    return { start: start + prefix, end: end - suffix, replacement: replacement.slice(prefix, replacement.length - suffix) };
+}
+export function shiftRange(range, spans, after) {
+    let delta = 0;
+    for (const { start, end, replacement } of spans) {
+        if (start === end && !replacement.length) continue;
+        if (end <= range.start) delta += replacement.length - (end - start);
+        else if (start < range.end) return null;
+    }
+    const start = range.start + delta, end = range.end + delta;
+    if (after.slice(start, end) !== range.original) return null;
+    return { ...range, start, end, line: after.slice(0, start).split("\n").length,
+        endLine: after.slice(0, Math.max(start, end - 1)).split("\n").length };
+}
 export function addedLines(patch = "") {
     const result = new Set();
     let line = 0;
@@ -115,7 +140,8 @@ export class ReviewWorkspace {
             batch.error = "Source application was interrupted. Check Activity and use Undo last edit to recover.";
             interrupted = true;
         }
-        if (!disk || interrupted) await workspace.save();
+        const movedQuestions = workspace.review.migrateConversations();
+        if (!disk || interrupted || movedQuestions) await workspace.save();
         return workspace;
     }
     async command(program, args, input) {
@@ -171,7 +197,7 @@ export class ReviewWorkspace {
     async status() {
         return {
             root: this.root, branch: this.branch, specs: this.specs,
-            requests: this.state.requests.map(({ id, kind, status, instruction, explanation, message, file, line, endLine, spec, created }) => ({ id, kind, status, instruction, explanation, message, file, line, endLine, spec, created })),
+            requests: this.state.requests.map(({ id, kind, status, instruction, explanation, message, file, line, endLine, spec, created, commentId }) => ({ id, kind, status, instruction, explanation, message, file, line, endLine, spec, created, commentId })),
             previews: [...this.previews.keys()], building: this.building, lastBuild: this.lastBuild,
             undoAvailable: this.state.accepted.length > 0, runtime: process.execPath,
         };
@@ -183,25 +209,67 @@ export class ReviewWorkspace {
     async acceptedFile(file) {
         return file === rulesFile ? (await readRules(this.root)).text : this.source(file);
     }
-    async fingerprint(specName) {
-        const entries = [];
+    async fingerprintInputs(specName) {
+        const entries = new Map();
         const visit = async (directory, prefix) => {
             for (const entry of await readdir(directory, { withFileTypes: true })) {
                 check(!entry.isSymbolicLink(), `Preview input cannot be a symbolic link: ${entry.name}`);
                 const relative = `${prefix}/${entry.name}`;
                 if (entry.isDirectory()) await visit(path.join(directory, entry.name), relative);
-                else if (entry.isFile()) entries.push(`${relative}:${digest(await readFile(path.join(directory, entry.name)))}`);
+                else if (entry.isFile()) entries.set(relative, digest(await readFile(path.join(directory, entry.name))));
             }
         };
         await visit(path.join(this.root, "source", specName), `source/${specName}`);
         for (const entry of await readdir(path.join(this.root, "source"), { withFileTypes: true })) {
-            if (entry.isFile()) entries.push(`source/${entry.name}:${digest(await readFile(path.join(this.root, "source", entry.name)))}`);
+            if (entry.isFile()) entries.set(`source/${entry.name}`, digest(await readFile(path.join(this.root, "source", entry.name))));
         }
         for (const directory of ["model", ".config"]) {
             try { await visit(path.join(this.root, directory), directory); }
             catch (error) { if (error.code !== "ENOENT") throw error; }
         }
-        return digest(entries.sort().join("\n"));
+        return entries;
+    }
+    hashInputs(entries) {
+        return digest([...entries].map(([file, hash]) => `${file}:${hash}`).sort().join("\n"));
+    }
+    async fingerprint(specName) { return this.hashInputs(await this.fingerprintInputs(specName)); }
+    async fingerprintChanges(spec, writes) {
+        // Predict the new fingerprint from verified file hashes, not from a later scan that could include external edits.
+        for (const name of new Set([spec, ...Object.keys(this.state.reviews)])) {
+            if (!writes.some(write => write.file.startsWith(`source/${name}/`) || !write.file.slice("source/".length).includes("/"))) continue;
+            const inputs = await this.fingerprintInputs(name);
+            for (const write of writes) {
+                if (inputs.get(write.file) !== write.beforeHash) continue;
+                const before = this.hashInputs(inputs);
+                inputs.set(write.file, write.afterHash);
+                (write.fingerprints ??= []).push([name, before, this.hashInputs(inputs)]);
+            }
+        }
+    }
+    projectRange(range, { fingerprint, sourceHash } = {}) {
+        if ((sourceHash === undefined || sourceHash === range.sourceHash) &&
+            (fingerprint === undefined || fingerprint === range.fingerprint)) return range;
+        let current = range;
+        // Only completed canvas writes are allowed to move a stored source range.
+        for (const change of this.state.accepted) {
+            if (change.id === range.id || !change.spans ||
+                this.state.requests.find(request => request.id === change.id)?.status !== "accepted") continue;
+            const match = fingerprint === undefined ? null
+                : change.fingerprints?.find(([spec, before]) => spec === range.spec && before === current.fingerprint);
+            if (fingerprint !== undefined && current.fingerprint !== fingerprint && !match) continue;
+            if (change.file === range.file) {
+                if (current.sourceHash !== change.beforeHash || current.start === undefined) continue;
+                const after = change.spans.toReversed().reduce((text, edit) =>
+                    text.slice(0, edit.start) + edit.replacement + text.slice(edit.end), change.before);
+                current = shiftRange(current, change.spans, after);
+                if (!current) return null;
+                current.sourceHash = change.afterHash;
+            } else if (!match) continue;
+            if (match) current = { ...current, fingerprint: match[2] };
+            if ((sourceHash === undefined || current.sourceHash === sourceHash) &&
+                (fingerprint === undefined || current.fingerprint === fingerprint)) return current;
+        }
+        return undefined;
     }
     async build(name) {
         this.spec(name);
@@ -278,6 +346,8 @@ export class ReviewWorkspace {
             const request = { ...selected, id: randomUUID(), kind: "edit", status: "queued", instruction: input.instruction, created: new Date().toISOString(),
                 rulesHash: (await readRules(this.root)).digest,
                 ...(discussion ? { questionId: input.questionId, discussion: discussion.history } : {}) };
+            if (discussion?.commentId) request.commentId = discussion.commentId;
+            else if (!discussion && input.replacement === undefined) await this.review.startConversation(request);
             this.state.requests.push(request);
             await this.save();
             if (input.replacement !== undefined) {
@@ -304,9 +374,19 @@ export class ReviewWorkspace {
     async questionContext(id) {
         const question = this.readRequest(id);
         check(question.kind === "question" && question.status === "completed", "Choose an answered question first.");
-        await this.preview(question.spec);
-        check(digest(await this.source(question.file)) === question.sourceHash, "The source changed since this question was asked. Select the current text and ask again before making changes.");
-        const { spec, anchor, quote, file, line, endLine, generated, original, sourceHash, start, end, exact, context, renderedText } = question;
+        const preview = await this.preview(question.spec);
+        const draft = question.commentId && this.review.record(question.spec, false)?.drafts.find(item => item.id === question.commentId);
+        let target;
+        if (draft?.reanchored) {
+            const anchor = this.review.projectedAnchor(draft.anchor, preview);
+            check(!anchor.needsReanchor && anchor.fingerprint === preview.fingerprint && anchor.start !== undefined &&
+                anchor.sourceHash === digest(await this.source(anchor.file)), "Re-anchor this comment to an authored range in the current preview.");
+            target = { ...question, ...anchor, anchor: anchor.element, generated: false, renderedText: anchor.quote, exact: anchor.confidence === "exact" };
+        } else {
+            target = this.projectRange(question, { sourceHash: digest(await this.source(question.file)) });
+        }
+        check(target, "The source changed since this question was asked. Select the current text and ask again before making changes.");
+        const { spec, anchor, quote, file, line, endLine, generated, original, sourceHash, start, end, exact, context, renderedText } = target;
         const history = [];
         let current = question;
         while (current) {
@@ -314,7 +394,8 @@ export class ReviewWorkspace {
             history.unshift({ question: current.instruction, answer: current.message });
             current = current.parentId ? this.readRequest(current.parentId) : null;
         }
-        return { selection: { spec, anchor, quote, file, line, endLine, generated, original, sourceHash, start, end, exact, context, renderedText }, history };
+        return { selection: { spec, anchor, quote, file, line, endLine, generated, original, sourceHash, start, end, exact, context, renderedText }, history,
+            commentId: question.commentId };
     }
     async createQuestion(input, instanceId) {
         return this.exclusive(async () => {
@@ -331,6 +412,8 @@ export class ReviewWorkspace {
             }
             const request = { ...selected, id: randomUUID(), kind: "question", status: "queued", instruction: input.instruction, created: new Date().toISOString(),
                 ...(discussion ? { parentId: input.parentId, discussion: discussion.history } : {}) };
+            if (discussion?.commentId) request.commentId = discussion.commentId;
+            else if (!discussion) await this.review.startConversation(request);
             this.state.requests.push(request);
             await this.save();
             await this.dispatch(request, [
@@ -372,7 +455,10 @@ export class ReviewWorkspace {
             if (Object.hasOwn(request, "rulesHash"))
                 check(request.rulesHash === (await readRules(this.root)).digest, `${rulesFile} changed. Stage a new edit using the current rules.`);
             check(typeof replacement === "string" && replacement.length < 2_000_000, "Invalid replacement.");
-            applyReplacement(await this.source(request.file), { ...request, replacement });
+            const text = await this.source(request.file);
+            const current = this.projectRange(request, { sourceHash: digest(text) });
+            check(current, "Source changed since this draft was opened. Select the current text before requesting another proposal.");
+            applyReplacement(text, { ...current, replacement });
             Object.assign(request, { replacement, explanation, status: "proposed" });
             await this.save();
             return { requestId, status: request.status };
@@ -400,12 +486,17 @@ export class ReviewWorkspace {
                 check(request.rulesHash === (await readRules(this.root)).digest, `${rulesFile} changed. Stage a new edit using the current rules.`);
             const file = await contained(this.root, request.file);
             const before = await this.source(request.file);
-            const after = applyReplacement(before, request);
+            const beforeHash = digest(before);
+            const current = this.projectRange(request, { sourceHash: beforeHash });
+            check(current, "Source changed since this draft was opened. Select the current text before staging another proposal.");
+            const after = applyReplacement(before, current);
             // Persist recovery information before changing the authored file.
-            const change = { id: request.id, file: request.file, before, afterHash: digest(after), beforeHash: digest(before) };
+            const change = { id: request.id, file: request.file, before, afterHash: digest(after), beforeHash, spans: [editSpan(before, current)] };
+            await this.fingerprintChanges(request.spec, [change]);
             this.state.accepted.push(change);
             request.status = "applying";
             await this.save();
+            check(digest(await this.source(request.file)) === beforeHash, "Source changed before writing. Use Undo to recover.");
             await atomic(file, after);
             request.status = "accepted";
             this.previews.clear();
@@ -431,10 +522,11 @@ export class ReviewWorkspace {
             for (const review of Object.values(this.state.reviews)) for (const job of review.batches) {
                 if (!job.writes?.includes(change.id)) continue;
                 for (const item of job.items) {
-                    if (item.applied?.file === change.file && !item.publishedReply) delete item.applied;
-                    if (item.appliedRule?.files.includes(change.file) && !item.publishedReply) delete item.appliedRule;
+                    if (item.publishedReply) continue;
+                    if (item.applied && (item.applied.id ? item.applied.id === change.id : item.applied.file === change.file)) delete item.applied;
+                    if (item.appliedRule && (item.appliedRule.writes?.includes(change.id) ?? item.appliedRule.files.includes(change.file))) delete item.appliedRule;
                 }
-                if (["applying", "recovery"].includes(job.state) && job.writes.every(id => !this.state.accepted.some(saved => saved.id === id))) {
+                if (["applying", "recovery"].includes(job.state) && (job.pendingWrites ?? job.writes).every(id => !this.state.accepted.some(saved => saved.id === id))) {
                     job.state = "cancelled";
                     job.error = "Interrupted changes were undone. Start a new batch to retry.";
                 }

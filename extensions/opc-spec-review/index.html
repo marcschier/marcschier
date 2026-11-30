@@ -42,7 +42,7 @@
     <aside id="review-panel" aria-label="Review and comments">
       <section id="pr-panel" class="pane-section" hidden>
         <div class="inline"><h2>Pull request</h2><button id="close-pr">Close</button></div>
-        <p id="pr-info" class="hint">Link an open PR to share a review or address comments with Copilot.</p>
+        <p id="pr-info" class="hint">Address local drafts without a PR, or link an open PR to share a review.</p>
         <div id="pr-unlinked">
           <label for="pr-target">Pull request URL (optional for discovery)</label>
           <input id="pr-target" type="url" placeholder="https://github.com/owner/repo/pull/42">
@@ -68,6 +68,7 @@
           <div class="inline"><button id="save-comment" class="primary">Save draft</button><button id="cancel-comment">Cancel</button></div>
           <p class="hint">Only you can see this draft. Ctrl+Enter saves locally.</p>
         </div>
+        <div id="batches"></div>
         <div id="comments"><p class="empty">Select a passage and choose <strong>New comment</strong>. Drafts stay on this device until you submit them.</p></div>
         <details id="github-conversation" class="workflow" hidden><summary>PR conversation and review summaries</summary><div id="conversation"></div></details>
       </section>
@@ -87,7 +88,7 @@
       </section>
       <section id="tab-drafts" class="tab drawer" hidden>
         <div class="inline"><h2>Activity and changes</h2><button data-close-drawer>Close</button></div>
-        <p class="hint">Accept changes locally, then publish separately. Replies never resolve threads.</p><div id="batches"></div><div id="drafts"></div>
+        <p class="hint">Review standalone source drafts and repository operations here. Answers and replies appear on their comments.</p><div id="drafts"></div>
       </section>
       <section id="tab-tools" class="tab drawer" hidden>
         <div class="inline"><h2>Diagnostics and repository</h2><button data-close-drawer>Close</button></div>
@@ -98,9 +99,9 @@
         <div class="inline"><h2>Review workflow</h2><button data-close-drawer>Close</button></div>
         <details class="workflow" open><summary>Read and comment</summary><p>Right-click selected text and choose <strong>New comment</strong>, or press Ctrl+Alt+M. Ctrl+Enter saves a local draft. Click a comment to jump to its text, or select a margin marker to open its thread. Use All threads to see resolved or unplaced comments. Drag the divider or use its arrow keys to resize.</p></details>
         <details class="workflow"><summary>Link, stage, and submit</summary><p>After the first draft, link an existing open PR or explicitly open a draft PR. Stage local drafts and review their placement before submitting. Generated, stale, and out-of-diff selections stay local unless you explicitly post a PR conversation note. They never become fake inline threads.</p></details>
-        <details class="workflow"><summary>Address comments and reply</summary><p>Use Address selected or Address all open once for a set of threads. Review outcomes in Activity. Accept compatible local changes, publish them separately, and approve ready replies in one step. Resolve or reopen threads yourself.</p></details>
-        <details class="workflow"><summary>Turn a comment into a rule</summary><p>Check Make this a rule on a thread. On GitHub, put <code>!rule</code> on its own line in a comment or reply. To revise a rule, add a follow-up and check Revise rule, or write <code>!rule RULE-001</code> using its number. The batch proposes the rule in the repository's root rules.md and applies it throughout the current specification. Choose Apply and reply with rules to send the saved rule to its original thread, or apply and review replies separately.</p></details>
-        <details class="workflow"><summary>Ask about or edit source</summary><p>Use Edit or ask, or a source pencil. Stage manual draft keeps Markdown local. You can Ask follow-up or Request change from answer in Activity. Rewrites need acceptance. Generated content is read-only. Undo guards against overwriting external edits.</p></details>
+        <details class="workflow"><summary>Address comments and reply</summary><p>Use Address selected or Address all open on local drafts or linked review threads. Each draft reply and proposed edit appears on its comment. Apply edits individually or together. If an edit overlaps another comment's anchor, re-anchor that comment before requesting another proposal. Publishing edits and posting GitHub replies require separate approval.</p></details>
+        <details class="workflow"><summary>Turn a comment into a rule</summary><p>Check Make this a rule on a thread. On GitHub, put <code>!rule</code> on its own line in a comment or reply. To revise a rule, add a follow-up and check Revise rule, or write <code>!rule RULE-001</code> using its number. Review the proposed rule and its document changes on the originating comment. With a linked PR, choose Apply and reply with rules to send the saved rule to its original thread, or apply and review replies separately.</p></details>
+        <details class="workflow"><summary>Ask about or edit source</summary><p>Use Edit or ask, or a source pencil. Questions and rewrite requests start a private comment thread. Use Ask follow-up or Request change from answer on that thread. Stage manual draft keeps a standalone Markdown edit in Activity. Generated content is read-only. Undo guards against overwriting external edits.</p></details>
         <details class="workflow"><summary>Publish approved changes</summary><p>Use Publish source edits... to authorize committing and pushing accepted edits on the feature branch. This does not submit comments or resolve threads.</p></details>
         <details class="workflow"><summary>Another repository or PR</summary><p>In Diagnostics &amp; repository, use Open in separate session. The current checkout does not switch branches or PRs.</p></details>
         <details class="workflow"><summary>Troubleshooting and privacy</summary><p>Publisher diagnostics explains build failures. Rebuild stale previews before re-anchoring. Refresh after an uncertain GitHub response rather than reposting. Review drafts and undo data stay in the local extension directory, not in the repository.</p></details>

@@ -31,10 +31,11 @@ renderer when the publisher or map is unavailable.
    document** to jump to its anchor. The pane splitter supports both pointer and keyboard
    resizing.
 2. **Link a PR.** After the first draft, the canvas suggests linking an existing
-   open PR or opening a draft PR. You can defer this and keep commenting. Linking
-   checks the checkout and PR head; it does not post. Opening a draft PR requires
-   confirmation of the base, topic branch, and commits, including permission to push
-   the selected topic commit if needed. No uncommitted changes are included.
+   open PR or opening a draft PR. You can defer this and address drafts locally
+   first. Linking checks the checkout and PR head; it does not post. Opening a
+   draft PR requires confirmation of the base, topic branch, and commits, including
+   permission to push the selected topic commit if needed. No uncommitted changes
+   are included.
 3. **Stage and share.** Stage comments locally, then preview placement and confirm
    the GitHub write. With the default settings, use **Post this inline comment**
    in each eligible staged thread. **Submit review** sends eligible comments as one
@@ -42,22 +43,28 @@ renderer when the publisher or map is unavailable.
    state come from the linked PR; **Refresh GitHub** also reconciles completed
    writes and any uncertain responses.
 4. **Address a batch.** Choose **Address selected** or **Address all open** to ask
-   Copilot once. Review the outcomes and proposed Markdown changes in **Activity**,
-   select compatible edits, then apply them locally. Neither asking nor applying
-   posts replies or pushes changes. Use **Publish source edits** to authorize
-   committing and pushing accepted edits.
-5. **Reply, then resolve.** Review and edit the prepared replies and approve them
-   together. Replies go to their original GitHub threads; replies that have no
-   remote root stay local. A reply claiming a fix is held until the accepted
-   source is verified at the linked PR head. Use **Resolve** or **Reopen** yourself.
-   The canvas checks GitHub's permissions; a completed batch never resolves a thread.
+   Copilot once, even before you have a PR or a change commit. Review the draft
+   reply and proposed Markdown change on each comment. Apply edits separately
+   or select compatible edits to apply together. Verified, non-overlapping
+   anchors and proposals shift when the canvas applies an edit. If the selected
+   passage changed, re-anchor the local comment before asking again. GitHub's
+   original thread position stays unchanged. Neither asking
+   nor applying commits, pushes, or posts anything. Use **Publish source edits**
+   separately to authorize committing and pushing accepted edits.
+5. **Reply, then resolve.** For a linked PR batch, review and edit the prepared
+   replies and approve them together. Replies go to their original GitHub
+   threads; replies that have no remote root stay local. A reply claiming a
+   fix is held until the accepted source is verified at the linked PR head.
+   Use **Resolve** or **Reopen** yourself. The canvas checks GitHub's permissions;
+   a completed batch never resolves a thread.
 
 Use **Edit or ask** on a selection or click the publisher's source pencil to
-open the contextual Markdown editor. Manual drafts and Copilot proposals remain
-local until accepted. You can ask follow-ups or request a change from an answer
-in **Activity**. **Undo last edit** protects intervening edits. **More tools**
-contains preview rebuild, diagnostics, help, and opening another repo or PR in
-its own session.
+open the contextual Markdown editor. Questions and rewrite requests start a
+private comment where you can ask follow-ups or request a change from an answer.
+These conversations are never staged for GitHub. Standalone manual drafts and
+repository operations remain in **Activity**. **Undo last edit** protects
+intervening edits. **More tools** contains preview rebuild, diagnostics, help,
+and opening another repo or PR in its own session.
 
 ## Turn a comment thread into a rule
 
@@ -70,8 +77,8 @@ The batch proposes a numbered rule under a topic in the specification
 repository's root `rules.md`. Each rule states the issue, what to change, and
 before and after examples. The batch also reviews the entire current
 specification and proposes any matching changes in its authored Markdown.
-Review the rule and its document changes together in **Activity**.
-**Apply and reply with rules** saves both locally and sends the saved rule to
+Review the rule and its document changes together on the originating comment.
+In a linked review, **Apply and reply with rules** saves both locally and sends the saved rule to
 its original thread, with one approval. It does not publish source changes
 or resolve the thread. If the thread isn't on GitHub yet, its reply stays local.
 

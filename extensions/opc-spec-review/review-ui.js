@@ -46,12 +46,16 @@ function rangeFor(node, quote) {
     return range;
 }
 
-export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild }) {
+export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild, requestCard }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
-    const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map();
+    const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map(), questionInputs = new Map();
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
+    const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.stale && !snapshot.needsRefresh;
+    const batchEligible = (thread, open) => !thread.resolved && (thread.local
+        ? !thread.conversation && (!snapshot.pr || open) && ["draft", "staged"].includes(thread.state)
+        : open && !!thread.rootId);
 
     function owner(node) {
         for (let current = node?.nodeType === 1 ? node : node?.parentElement; current; current = current.parentElement) {
@@ -145,14 +149,28 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (pr) info.append(link(`#${pr.number} ${pr.title}`, pr.url), element("p",
             snapshot.stale ? `GitHub refresh failed: ${snapshot.stale}. Showing last known state.` :
                 pr.state === "closed" ? "This PR is closed; its threads are read-only." : `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
-        else info.textContent = "Link an open PR to share a review or address comments with Copilot.";
+        else info.textContent = "Address local drafts without a PR, or link an open PR to share a review.";
     }
 
     function locate(anchor, thread) {
         const preview = getPreview(), doc = frame.contentDocument;
         if (!preview || !doc?.body) return null;
+        const mapped = (file, line, endLine) => {
+            const matches = Object.entries(preview.map).filter(([, value]) => file === value.file &&
+                value.line <= line && (value.endLine ?? value.line) >= endLine);
+            const span = ([, value]) => (value.endLine ?? value.line) - value.line;
+            matches.sort((a, b) => span(a) - span(b));
+            if (!matches.length || matches.length > 1 && span(matches[0]) === span(matches[1])) return null;
+            return doc.getElementById(matches[0][0]);
+        };
         if (anchor) {
+            if (anchor.needsReanchor) return null;
             if (anchor.fingerprint === preview.fingerprint) {
+                if (anchor.sourceMapped) {
+                    if (anchor.sourceHash !== preview.files[anchor.file]) return null;
+                    const node = mapped(anchor.file, anchor.line, anchor.endLine);
+                    return node && { node, range: rangeFor(node, anchor.quote) };
+                }
                 const node = byPath(doc.body, anchor.locator) ?? doc.getElementById(anchor.element);
                 if (!node) return null;
                 const owner = doc.getElementById(anchor.element);
@@ -168,13 +186,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 .map(node => ({ node, range: rangeFor(node, anchor.quote) })).filter(value => value.range);
             return matching.length === 1 ? matching[0] : null;
         }
-        if (snapshot?.stale || !thread?.pinHash || preview.files[thread.path] !== thread.pinHash || thread.outdated || thread.side !== "RIGHT") return null;
-        const matches = Object.entries(preview.map).filter(([, value]) => thread.path === value.file &&
-            value.line <= (thread.startLine ?? thread.line) && (value.endLine ?? value.line) >= thread.line);
-        const span = ([, value]) => (value.endLine ?? value.line) - value.line;
-        matches.sort((a, b) => span(a) - span(b));
-        if (!matches.length || matches.length > 1 && span(matches[0]) === span(matches[1])) return null;
-        const node = doc.getElementById(matches[0][0]);
+        if (snapshot?.stale || !thread?.placement || preview.files[thread.path] !== thread.placement.sourceHash || thread.outdated || thread.side !== "RIGHT") return null;
+        const node = mapped(thread.path, thread.placement.line, thread.placement.endLine);
         return node && { node };
     }
 
@@ -231,6 +244,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 const related = associated.get(item.id);
                 const pin = locate(null, item);
                 return { ...item, key: githubKey(item), placement: pin ? locate(related?.anchor, item) ?? pin : null,
+                    localRoot: related?.id,
                     replies: [...(related?.replies ?? []), ...item.replies],
                     anchor: related?.anchor,
                     originalAnchor: related?.originalAnchor,
@@ -288,18 +302,22 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (!thread.local) return thread.outdated ? "Posted · outdated" : "Posted on PR";
         if (thread.note) return "PR conversation note · local anchor";
         if (thread.noteWrite) return "Conversation note outcome unknown · refresh";
+        if (thread.conversation) return "Local conversation";
         if (thread.state === "submitting") return "Submission pending verification · refresh";
         if (thread.state === "staged") return "Staged locally";
         return "Local draft";
     }
-    const editableProposal = item => item.state === "edit" || item.state === "rule";
+    const editableProposal = item => (item.state === "edit" || item.state === "rule") &&
+        !item.stale && !item.applied && !item.appliedRule && !item.publishedReply;
+    const pendingReply = item => (item.state === "reply" || item.applied || item.appliedRule) &&
+        !item.publishedReply && !item.replyWrite;
     function threadCard(thread, open) {
         const card = element("article", undefined, `card thread${active === thread.key ? " current" : ""}`);
         card.id = `thread-${thread.key}`; card.tabIndex = -1;
         const header = element("div", undefined, "inline thread-meta");
         const label = thread.url ? link(thread.author ?? "GitHub", thread.url) : element("strong", thread.author);
         header.append(label, element("span", `${status(thread)}${thread.resolved ? " · resolved" : ""}`, "badge"));
-        if (!thread.resolved && thread.state !== "submitting" && open) header.append(labeledCheck("Select", checked.has(thread.key), value => {
+        if (batchEligible(thread, open)) header.append(labeledCheck("Select", checked.has(thread.key), value => {
             if (value) checked.add(thread.key); else checked.delete(thread.key);
             $("address-selected").disabled = !checked.size;
         }));
@@ -307,7 +325,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const rule = thread.ruleStatus;
         if (rule?.id || rule?.pending) card.append(element("p", rule.id ? `${rule.id}${rule.pending ? " · revision requested" : " · repository rule"}` : "New repository rule requested", "hint"));
         if (rule?.error) card.append(element("p", rule.error, "hint"));
-        if (rule && !thread.resolved && thread.state !== "submitting" && (thread.local || open)) {
+        if (rule && !thread.conversation && !thread.resolved && thread.state !== "submitting" && (thread.local || open)) {
             const mark = labeledCheck(rule.id ? `Revise ${rule.id}` : "Make this a rule", rule.pending, run(async value => {
                 try { await call("thread-rule", { key: thread.key, marked: value }); }
                 finally {
@@ -324,7 +342,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (thread.anchor?.quote) card.append(element("blockquote", thread.anchor.quote));
         const original = thread.originalAnchor;
         if (original && original !== thread.anchor && (original.file !== thread.anchor?.file || original.line !== thread.anchor?.line || original.head !== thread.anchor?.head))
-            card.append(element("p", `Originally: ${original.file ?? "rendered text"}${original.line ? `:${original.line}` : ""} · ${original.head.slice(0, 12)}`, "meta"));
+            card.append(element("p", `Originally: ${original.file ?? "rendered text"}${original.line ? `:${original.line}` : ""}${original.head ? ` · ${original.head.slice(0, 12)}` : ""}`, "meta"));
         card.append(element("p", thread.body, "body"));
         for (const reply of thread.replies) {
             const row = element("div", undefined, "reply");
@@ -343,22 +361,24 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 if (text?.isCollapsed === false && card.contains(text.anchorNode)) return;
                 jump(thread.key, false);
             });
-        } else card.append(element("p", `Not pinned${thread.path ? ` · ${thread.path}:${thread.originalLine ?? thread.line ?? "file"}` : " · select a current passage to re-anchor"}`, "hint"));
+        } else card.append(element("p", thread.anchor?.needsReanchor ? "The anchored text was edited. Select the current passage to re-anchor."
+            : `Not pinned${thread.path ? ` · ${thread.path}:${thread.originalLine ?? thread.line ?? "file"}` : " · select a current passage to re-anchor"}`, "hint"));
         if (thread.note?.url) card.append(link("Open conversation note", thread.note.url));
         const more = element("details", undefined, "thread-tools");
         more.append(element("summary", "Thread actions"));
         const controls = element("div", undefined, "inline");
         more.append(controls); card.append(more);
-        if (thread.local && ["draft", "staged"].includes(thread.state) && !thread.noteWrite) {
+        if (batchEligible(thread, open)) controls.append(button("Ask Copilot to address...", () => address(false, [thread.key])));
+        if (thread.local && ["draft", "staged"].includes(thread.state) && !thread.noteWrite) controls.append(button("Re-anchor", () => {
+            editingAnchor = thread.root;
+            $("selection-comment").textContent = "Use selection as anchor";
+            notice("Select current text in the document, then choose Use selection as anchor.");
+            frame.focus();
+        }));
+        if (thread.local && !thread.conversation && ["draft", "staged"].includes(thread.state) && !thread.noteWrite) {
             if (!thread.resolved) controls.append(button(thread.state === "draft" ? "Stage draft" : "Unstage", async () => {
                 await call("thread-update", { action: thread.state === "draft" ? "stage" : "unstage", id: thread.root });
                 await update();
-            }));
-            controls.append(button("Re-anchor", () => {
-                editingAnchor = thread.root;
-                $("selection-comment").textContent = "Use selection as anchor";
-                notice("Select current text in the document, then choose Use selection as anchor.");
-                frame.focus();
             }));
             const edit = element("textarea"); edit.setAttribute("aria-label", "Edit comment text"); edit.hidden = true; edit.value = thread.body;
             const save = button("Save comment", async () => {
@@ -400,24 +420,29 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             send.hidden = reply.hidden;
             card.append(button("Reply", () => { reply.hidden = send.hidden = false; replyInputs.set(thread.key, reply.value); reply.focus(); }), reply, send);
         } else if (snapshot.threadWrites[thread.id]) card.append(element("p", "Prior reply is not verified. Refresh GitHub before posting another reply.", "hint"));
+        for (const job of snapshot.batches) for (const item of job.items) {
+            if (item.key === thread.key || item.key === `local:${thread.localRoot}`) card.append(batchItem(job, item));
+        }
+        for (const item of snapshot.requests ?? []) if (item.commentId === thread.root) card.append(requestCard(item, questionInputs));
         return card;
     }
 
     function render(force = false) {
         if (!snapshot) return;
         const threads = allThreads();
-        const open = snapshot.pr?.state === "open" && !snapshot.stale && !snapshot.needsRefresh;
-        const present = new Set(threads.filter(item => !item.resolved && item.state !== "submitting").map(item => item.key));
+        const open = prOpen();
+        const present = new Set(threads.filter(item => batchEligible(item, open)).map(item => item.key));
         for (const key of checked) if (!present.has(key)) checked.delete(key);
         $("comment-count").textContent = String(threads.filter(item => !item.resolved).length);
         $("comment-count").hidden = !threads.length;
-        $("stage-review").hidden = !snapshot.drafts.some(item => item.state === "draft" && !item.resolved && !item.noteWrite);
+        $("stage-review").hidden = !snapshot.drafts.some(item => item.state === "draft" && !item.conversation && !item.resolved && !item.noteWrite);
         $("submit-review").hidden = !open || !snapshot.drafts.some(item => item.state === "staged" && !item.noteWrite && !item.resolved);
-        $("address-all").hidden = $("address-selected").hidden = !open || !present.size;
+        $("address-all").hidden = $("address-selected").hidden = !present.size;
         $("address-selected").disabled = !checked.size;
         const filter = $("thread-filter").value;
         const visible = listMode ? threads.filter(item => filter === "all" || filter === "resolved" && item.resolved ||
-            filter === "open" && !item.resolved || filter === "local" && item.local) : threads.filter(item => item.placement && !item.resolved);
+            filter === "open" && !item.resolved || filter === "local" && item.local)
+            : threads.filter(item => item.key === active || item.placement && !item.resolved);
         const container = $("comments");
         const focus = document.activeElement;
         if (!force && container.contains(focus) && (focus.matches("textarea,input") || focus.closest("details[open]"))) return false;
@@ -427,86 +452,102 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         return true;
     }
 
+    function selectedEdits(job) {
+        const available = job.items.filter(editableProposal).map(item => item.id);
+        const selected = chosenEdits.get(job.id);
+        return selected ? new Set(available.filter(id => selected.has(id))) : new Set(available);
+    }
+
+    async function applyEdits(job, selected, sendRules = false) {
+        if (!selected.size) throw new Error("Select one or more compatible proposals.");
+        const rules = job.items.filter(item => item.state === "rule" && selected.has(item.id));
+        const pr = snapshot.pr;
+        if (sendRules && (!rules.length || job.revision === null || !prOpen())) throw new Error("Select rules from an open linked review before posting replies.");
+        const viewer = sendRules ? await call("review-viewer") : null;
+        if (sendRules && !viewer) throw new Error("GitHub did not identify the posting account.");
+        const detail = `Apply ${selected.size} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. `;
+        if (!await confirmAction(sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?", detail +
+            (sendRules ? `Reply with the exact saved rules on PR #${pr.number} as ${viewer}. Replies without a GitHub thread stay local. No source changes are pushed.` :
+                "Nothing is published or posted."))) return;
+        await call("batch-apply", { id: job.id, items: [...selected], confirm: true });
+        await rebuild();
+        if (!sendRules) return;
+        const ready = await call("batch-ready", { id: job.id });
+        if (ready.viewer !== viewer || rev(ready.pr) !== rev(pr)) throw new Error("Changes saved locally, but the PR or account changed. Review prepared replies before posting.");
+        const entries = ready.entries.filter(item => item.rule && !item.reason && rules.some(rule => rule.id === item.id));
+        if (entries.length !== rules.length) throw new Error("Changes saved locally. Some rule replies aren't ready; check the originating comments.");
+        const result = await call("batch-reply", { id: job.id, entries, revision: rev(pr), viewer, confirm: true });
+        await loadRemote();
+        replyResult(result);
+    }
+
+    function batchItem(job, item) {
+        const row = element("section", undefined, "reply batch-item");
+        const local = job.revision === null;
+        const status = item.state === "queued" ? job.state : item.state === "edit" || item.state === "reply" ? "Draft reply" : item.state;
+        row.append(element("p", `Copilot · ${status}`, "meta"));
+        if (item.body && !item.localReply && !item.publishedReply) row.append(element("p", item.body, "body"));
+        if (item.state === "edit" && item.source) {
+            const details = element("details");
+            details.append(element("summary", `Proposed edit · ${item.source.file}`), diff(item.source.original, item.replacement));
+            row.append(details);
+            if (item.applied) row.append(element("p", "Applied locally", "meta"));
+        }
+        if (item.stale) row.append(element("p", "Source changed or overlaps another edit. Re-anchor if needed and request a new proposal.", "hint"));
+        if (item.ruleRequest) {
+            const { id, previous } = item.ruleRequest;
+            row.append(element("p", `${previous ? "Revise" : "Create"} ${id}`, "meta"));
+            if (item.proposedRule) {
+                const rule = element("details"); rule.open = true;
+                rule.append(element("summary", `rules.md · ${item.rule.group}`),
+                    previous ? diff(previous, item.proposedRule) : element("pre", item.proposedRule));
+                row.append(rule);
+                for (const edit of item.edits) {
+                    const source = element("details");
+                    source.append(element("summary", edit.file), diff(edit.original, edit.replacement));
+                    row.append(source);
+                }
+                if (!item.edits.length) row.append(element("p", "No document changes proposed for this rule.", "hint"));
+                if (item.appliedRule) row.append(element("p", "Rule saved locally", "meta"));
+            }
+        }
+        if (["complete", "applied"].includes(job.state) && editableProposal(item)) {
+            const isRule = item.state === "rule";
+            row.append(labeledCheck(isRule ? "Include rule and all its document edits" : "Include in batch apply", selectedEdits(job).has(item.id), value => {
+                const selected = selectedEdits(job);
+                if (value) selected.add(item.id); else selected.delete(item.id);
+                chosenEdits.set(job.id, selected);
+            }), button(isRule ? "Apply this rule locally..." : "Apply this edit locally...", () => applyEdits(job, new Set([item.id]))));
+        }
+        if (item.localReply || item.publishedReply) row.append(element("p", item.publishedReply ? "Reply posted on PR" : "Reply saved locally", "meta"));
+        if (item.publishedReply?.url) row.append(link("View reply", item.publishedReply.url));
+        if (item.replyError || item.replyWrite && !item.publishedReply) row.append(element("p", item.replyError ?? "Reply outcome unknown; refresh GitHub.", "hint"));
+        if (item.state === "blocked" || item.stale || item.state === "queued" && ["failed", "cancelled"].includes(job.state))
+            row.append(button("Request a new proposal...", () => address(false, [item.key])));
+        if (!local && pendingReply(item) &&
+            ["complete", "applied", "cancelled"].includes(job.state)) row.append(button("Review this reply...", () => replyDialog(job.id, item.id, row)));
+        return row;
+    }
+
     function renderBatches() {
         const data = JSON.stringify(snapshot.batches);
         if (data === conversationSignature) return;
         conversationSignature = data;
         const container = $("batches");
-        container.replaceChildren(...snapshot.batches.toReversed().map(job => {
+        container.replaceChildren(...snapshot.batches.toReversed().filter(job => job.error || ["queued", "running"].includes(job.state) ||
+            job.items.some(editableProposal) || job.revision !== null && job.items.some(pendingReply)).map(job => {
+            const local = job.revision === null;
             const card = element("article", undefined, "card batch");
-            card.append(element("h3", `Address comments · ${job.state}`), element("p", `${job.items.filter(item => item.state !== "queued").length} of ${job.items.length} outcomes`, "meta"));
+            card.append(element("h3", `${local ? "Address local drafts" : "Address comments"} · ${job.state}`), element("p", `${job.items.filter(item => item.state !== "queued").length} of ${job.items.length} outcomes`, "meta"));
             if (job.error) card.append(element("p", job.error, "hint"));
-            const selected = chosenEdits.get(job.id) ?? new Set(job.items.filter(editableProposal).map(item => item.id));
-            const retry = [];
-            for (const item of job.items) {
-                const row = element("section", undefined, "batch-item");
-                row.append(element("h4", item.title), element("p", item.body ?? item.state, "body"));
-                if (item.state === "edit" && item.source) {
-                    if (job.state === "complete") row.append(labeledCheck("Include this edit", selected.has(item.id), value => {
-                        if (value) selected.add(item.id); else selected.delete(item.id);
-                        chosenEdits.set(job.id, selected);
-                    }));
-                    const details = element("details"); details.open = true; details.append(element("summary", item.source.file), diff(item.source.original, item.replacement));
-                    row.append(details);
-                    if (job.state === "applied") row.append(element("p", item.applied ? "Applied locally" : "Not applied", "meta"));
-                }
-                if (item.ruleRequest) {
-                    const { id, previous } = item.ruleRequest;
-                    row.append(element("p", `${previous ? "Revise" : "Create"} ${id}`, "meta"));
-                    if (item.proposedRule) {
-                        if (job.state === "complete") row.append(labeledCheck("Include rule and all its document edits", selected.has(item.id), value => {
-                            if (value) selected.add(item.id); else selected.delete(item.id);
-                            chosenEdits.set(job.id, selected);
-                        }));
-                        const rule = element("details"); rule.open = true;
-                        rule.append(element("summary", `rules.md · ${item.rule.group}`),
-                            previous ? diff(previous, item.proposedRule) : element("pre", item.proposedRule));
-                        row.append(rule);
-                        for (const edit of item.edits) {
-                            const source = element("details");
-                            source.append(element("summary", edit.file), diff(edit.original, edit.replacement));
-                            row.append(source);
-                        }
-                        if (!item.edits.length) row.append(element("p", "No document changes proposed for this rule.", "hint"));
-                        if (job.state === "applied") row.append(element("p", item.appliedRule ? "Rule saved locally" : "Rule not applied", "meta"));
-                    }
-                }
-                if (item.localReply || item.publishedReply) row.append(element("p", item.publishedReply ? "Reply posted on PR" : "Reply saved locally", "meta"));
-                if (item.publishedReply?.url) row.append(link("View reply", item.publishedReply.url));
-                if (item.replyError || item.replyWrite && !item.publishedReply) row.append(element("p", item.replyError ?? "Reply outcome unknown; refresh GitHub.", "hint"));
-                if (item.state === "blocked" || item.state === "queued" && ["failed", "cancelled"].includes(job.state)) retry.push(item.key);
-                card.append(row);
+            if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(true); }));
+            if (["complete", "applied"].includes(job.state) && job.items.some(editableProposal)) {
+                const hasRules = job.items.some(item => item.state === "rule" && editableProposal(item));
+                if (hasRules && !local) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true)));
+                card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => applyEdits(job, selectedEdits(job))));
             }
-            if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(); }));
-            if (job.state === "complete" && job.items.some(editableProposal)) {
-                const hasRules = job.items.some(item => item.state === "rule");
-                const apply = async sendRules => {
-                    if (!selected.size) throw new Error("Select one or more compatible proposals.");
-                    const items = [...selected];
-                    const rules = job.items.filter(item => item.state === "rule" && items.includes(item.id));
-                    if (sendRules && !rules.length) throw new Error("Select at least one rule to apply and reply with.");
-                    const pr = snapshot.pr, viewer = sendRules ? await call("review-viewer") : null;
-                    if (sendRules && (!viewer || pr?.state !== "open")) throw new Error("Refresh the linked PR before posting replies.");
-                    if (!await confirmAction(sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?",
-                        `Apply ${items.length} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. ` +
-                        (sendRules ? `Reply with the exact saved rules on PR #${pr.number} as ${viewer}. Replies without a GitHub thread stay local. No source changes are pushed.` :
-                            "Nothing is published or posted."))) return;
-                    await call("batch-apply", { id: job.id, items, confirm: true });
-                    await update(); await rebuild();
-                    if (!sendRules) return;
-                    const ready = await call("batch-ready", { id: job.id });
-                    if (ready.viewer !== viewer || rev(ready.pr) !== rev(pr)) throw new Error("Changes saved locally, but the PR or account changed. Review prepared replies before posting.");
-                    const entries = ready.entries.filter(item => item.rule && !item.reason && rules.some(rule => rule.id === item.id));
-                    if (entries.length !== rules.length) throw new Error("Changes saved locally. Some rule replies aren't ready; check Activity.");
-                    const result = await call("batch-reply", { id: job.id, entries, revision: rev(pr), viewer, confirm: true });
-                    await loadRemote();
-                    replyResult(result);
-                };
-                if (hasRules) card.append(button("Apply and reply with rules...", () => apply(true)));
-                card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => apply(false)));
-            }
-            if (retry.length && !["queued", "running"].includes(job.state)) card.append(button("Retry unfinished items...", () => address(false, retry)));
-            if (["complete", "applied", "cancelled"].includes(job.state)) card.append(button("Review prepared replies...", () => replyDialog(job.id)));
+            if (!local && ["complete", "applied", "cancelled"].includes(job.state) && job.items.some(pendingReply))
+                card.append(button("Review prepared replies...", () => replyDialog(job.id)));
             return card;
         }));
     }
@@ -515,8 +556,9 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         notice(`${result.filter(item => item.state === "posted").length} posted · ${result.filter(item => item.state === "local").length} saved locally · ${result.filter(item => item.state === "failed").length} need attention`);
     }
 
-    async function replyDialog(id) {
+    async function replyDialog(id, itemId, origin = $("batches")) {
         const ready = await call("batch-ready", { id });
+        if (itemId) ready.entries = ready.entries.filter(item => item.id === itemId);
         if (!ready.entries.length) { notice("No replies are ready. Refresh GitHub or publish accepted fixes first."); return; }
         const section = element("div", undefined, "reply-review card");
         document.querySelector(".reply-review")?.remove();
@@ -538,7 +580,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             section.remove(); await loadRemote();
             replyResult(result);
         }), button("Cancel", () => section.remove()));
-        $("batches").after(section);
+        origin.after(section);
         section.querySelector("textarea,button")?.focus();
     }
 
@@ -567,14 +609,15 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (value.stale) notice(`GitHub refresh failed: ${value.stale}. Local drafts are unchanged.`, true);
     }
     async function address(all, keys = [...checked]) {
-        const pr = snapshot?.pr;
-        if (!pr) throw new Error("Link an open PR before starting a review batch.");
-        const count = all ? allThreads().filter(item => !item.resolved && item.state !== "submitting").length : keys.length;
+        const pr = snapshot.pr, open = prOpen();
+        if (pr && !open) throw new Error("Refresh the linked PR. It must be open to start a review batch.");
+        const scope = pr ? "comments" : "local drafts";
+        const count = all ? allThreads().filter(item => batchEligible(item, open)).length : keys.length;
         if (!await confirmAction(all ? "Address all open comments?" : "Address selected comments?",
-            `Ask Copilot once to address ${all ? "eligible threads for this specification (up to " + count + ")" : count + " selected threads"}. Marked rules include a document-wide review. Results are proposals only. Resolved threads and general PR conversation are excluded.`)) return;
-        await call("batch-start", { all, keys, revision: rev(pr) });
-        checked.clear(); await update(true); tab("drafts");
-        notice("Review batch queued. Keep reading or adding comments while Copilot works.");
+            `Ask Copilot once to address ${all ? `eligible ${scope} for this specification (up to ${count})` : `${count} selected ${scope}`}. Marked rules include a document-wide review. Results are proposals only. Nothing is posted or published.`)) return;
+        await call("batch-start", { all, keys, revision: pr ? rev(pr) : null });
+        checked.clear(); tab(null); setMode(true); $("thread-filter").value = "all"; await update(true);
+        notice("Review batch queued. Proposals and draft replies will appear on the comments.");
     }
     async function startOrReanchor() {
         noteSelection();
@@ -679,12 +722,20 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
 
     return {
         update, loadRemote, noteSelection,
+        async showComment(id) {
+            tab(null);
+            active = localKey({ id });
+            await update(true);
+            const card = document.getElementById(`thread-${active}`);
+            card?.focus({ preventScroll: true });
+            card?.scrollIntoView({ block: "nearest" });
+        },
         hasUnsaved: () => !$("comment-composer").hidden && !!$("comment-body").value,
         clear() {
             closeSelectionMenu();
             selection = null; editingAnchor = null; active = null; snapshot = null; checked.clear(); signature = ""; conversationSignature = "";
             $("comment-composer").hidden = true; $("comment-body").value = ""; composerAnchor = null;
-            replyInputs.clear(); chosenEdits.clear(); document.querySelector(".reply-review")?.remove();
+            replyInputs.clear(); questionInputs.clear(); chosenEdits.clear(); document.querySelector(".reply-review")?.remove();
             $("selection-comment").textContent = "Comment on selection";
             $("new-comment").disabled = $("selection-comment").disabled = $("edit-selection").disabled = true;
         },

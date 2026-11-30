@@ -238,21 +238,24 @@ async function requestEdit(manual) {
     if (!selected || selected.generated) throw new Error("Select authored Markdown first.");
     const instruction = manual ? "Manual source edit" : $("instruction").value.trim();
     if (!instruction) throw new Error("Describe the requested rewrite.");
-    await api("edit", {
+    const request = await api("edit", {
         spec: currentSpec, anchor: selected.anchor, quote: selected.quote, sourceHash: selected.sourceHash, instruction,
         ...(manual ? { replacement: $("source").value } : {}),
     });
-    notice(manual ? "Manual draft staged. Review and accept it in Drafts." : "Rewrite queued in your Copilot session. Its proposal will appear in Drafts.");
-    tab("drafts"); await refresh();
+    if (manual) tab("drafts");
+    else await review.showComment(request.commentId);
+    await refresh();
+    notice(manual ? "Manual draft staged in Activity." : "Rewrite queued. Its proposal will appear on the comment.");
 }
 async function askSelection() {
     if (!selected) throw new Error("Select specification text first.");
     const instruction = $("instruction").value.trim();
     if (!instruction) throw new Error("Enter a question about the selection.");
     const renderedText = frame.contentDocument.getElementById(selected.anchor)?.innerText ?? selected.quote;
-    await api("question", { spec: currentSpec, anchor: selected.anchor, quote: selected.quote, sourceHash: selected.sourceHash, instruction, renderedText });
-    notice("Question queued. Its answer will appear in Drafts; no source changes will be made.");
-    tab("drafts"); await refresh();
+    const request = await api("question", { spec: currentSpec, anchor: selected.anchor, quote: selected.quote, sourceHash: selected.sourceHash, instruction, renderedText });
+    await review.showComment(request.commentId);
+    await refresh();
+    notice("Question queued. Its answer will appear on the comment.");
 }
 function diff(before, after) {
     const old = before.split("\n"), next = after.split("\n");
@@ -265,56 +268,61 @@ function diff(before, after) {
     block.append(element("pre", next.slice(start, next.length - end).map(line => `+ ${line}`).join("\n") || "(no added lines)", "after"));
     return block;
 }
+function requestCard(item, inputs = new Map()) {
+    const card = element("article", undefined, item.commentId ? "reply request" : "card");
+    card.append(element("div", `${item.status.toUpperCase()} | ${item.kind}`, "meta"));
+    if (item.id !== item.commentId) card.append(element("p", item.instruction));
+    if (!item.commentId && item.file) card.append(element("p", `${item.file}:${item.line}`, "meta"));
+    if (item.message) card.append(element("p", item.message, "body"));
+    if (item.explanation) card.append(element("p", item.explanation));
+    if (item.kind === "question" && item.status === "completed") {
+        const followup = element("textarea");
+        followup.dataset.questionInput = item.id; followup.rows = 3;
+        followup.setAttribute("aria-label", "Follow-up question or requested change");
+        followup.placeholder = "Ask another question, or describe the change you want based on this answer.";
+        followup.value = inputs.get(item.id) ?? "";
+        followup.addEventListener("input", () => inputs.set(item.id, followup.value));
+        card.append(followup);
+        card.append(button("Ask follow-up", async () => {
+            if (!followup.value.trim()) throw new Error("Enter a follow-up question.");
+            await api("question", { parentId: item.id, instruction: followup.value.trim() });
+            inputs.delete(item.id); followup.value = ""; await review.update(true); await refresh();
+            notice("Follow-up queued with this selection and its discussion history.");
+        }));
+        if (!item.generated) card.append(button("Request change from answer", async () => {
+            if (!followup.value.trim()) throw new Error("Describe the change you want based on this answer.");
+            await api("edit", { questionId: item.id, instruction: followup.value.trim() });
+            inputs.delete(item.id); followup.value = ""; await review.update(true); await refresh();
+            notice("Change requested. Its proposal will appear on the comment.");
+        }));
+        else card.append(element("p", "You can ask follow-ups about generated content. To change it, edit its owning manifest or model through the source workflow.", "hint"));
+    }
+    if (item.status === "proposed") {
+        card.append(diff(item.original, item.replacement));
+        const detail = element("details"); detail.append(element("summary", "Full replacement Markdown"), element("pre", item.replacement)); card.append(detail);
+        if (item.stale) card.append(element("p", "The proposal no longer matches the source. Re-anchor the comment and request a new change.", "hint"));
+        else card.append(button("Accept locally", async () => {
+            await api("decide", { id: item.id, accept: true });
+            notice("Accepted locally. Rebuilding the published preview...");
+            currentSpec = item.spec; $("spec").value = currentSpec;
+            await build();
+        }));
+    }
+    const reject = async () => { await api("decide", { id: item.id, accept: false }); await review.update(true); await refresh(); };
+    if (item.kind === "edit" && ["queued", "proposed"].includes(item.status)) card.append(button("Reject", reject));
+    if (item.kind === "question" && item.status === "queued") card.append(button("Cancel question", reject));
+    if (item.status === "applying") card.append(element("p", "An interrupted save may have occurred. Undo accepted edit can recover it if no external edit intervened."));
+    return card;
+}
 async function renderDrafts() {
     const container = $("drafts");
     const inputs = new Map([...container.querySelectorAll("[data-question-input]")].map(node => [node.dataset.questionInput, node.value]));
     const focusedId = document.activeElement?.dataset.questionInput;
     const caret = focusedId ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
-    container.replaceChildren();
-    if (!state.requests.length) container.append(element("p", "No drafts yet.", "muted"));
-    for (const item of [...state.requests].reverse()) {
-        const card = element("article", undefined, "card");
-        card.append(element("div", `${item.status.toUpperCase()} | ${item.kind}`, "meta"));
-        card.append(element("p", item.instruction));
-        if (item.file) card.append(element("p", `${item.file}:${item.line}`, "meta"));
-        if (item.message) card.append(element("p", item.message, "body"));
-        if (item.explanation) card.append(element("p", item.explanation));
-        if (item.kind === "question" && item.status === "completed") {
-            const request = await api("request", { id: item.id });
-            const followup = element("textarea");
-            followup.dataset.questionInput = item.id; followup.rows = 3;
-            followup.setAttribute("aria-label", "Follow-up question or requested change");
-            followup.placeholder = "Ask another question, or describe the change you want based on this answer.";
-            followup.value = inputs.get(item.id) ?? "";
-            card.append(followup);
-            card.append(button("Ask follow-up", async () => {
-                if (!followup.value.trim()) throw new Error("Enter a follow-up question.");
-                await api("question", { parentId: item.id, instruction: followup.value.trim() });
-                followup.value = ""; await refresh(); notice("Follow-up queued with this selection and its discussion history.");
-            }));
-            if (!request.generated) card.append(button("Request change from answer", async () => {
-                if (!followup.value.trim()) throw new Error("Describe the change you want based on the answer.");
-                await api("edit", { questionId: item.id, instruction: followup.value.trim() });
-                followup.value = ""; await refresh(); notice("Change requested with the explanation as context. Review its proposal before accepting.");
-            }));
-            else card.append(element("p", "You can ask follow-ups about generated content. To change it, edit its owning manifest or model through the source workflow.", "hint"));
-        }
-        if (item.status === "proposed") {
-            const request = await api("request", { id: item.id });
-            card.append(diff(request.original, request.replacement));
-            const detail = element("details"); detail.append(element("summary", "Full replacement Markdown"), element("pre", request.replacement)); card.append(detail);
-            card.append(button("Accept locally", async () => {
-                await api("decide", { id: item.id, accept: true });
-                notice("Accepted locally. Rebuilding the published preview...");
-                currentSpec = item.spec; $("spec").value = currentSpec;
-                await build(); if (discussion) await loadComments(); await refresh();
-            }));
-        }
-        if (item.kind === "edit" && ["queued", "proposed"].includes(item.status)) card.append(button("Reject", async () => { await api("decide", { id: item.id, accept: false }); await refresh(); }));
-        if (item.kind === "question" && item.status === "queued") card.append(button("Cancel question", async () => { await api("decide", { id: item.id, accept: false }); await refresh(); }));
-        if (item.status === "applying") card.append(element("p", "An interrupted save may have occurred. Undo accepted edit can recover it if no external edit intervened."));
-        container.append(card);
-    }
+    const requests = state.requests.filter(item => !item.commentId);
+    const cards = await Promise.all(requests.toReversed().map(async item => requestCard(item.status === "proposed" ||
+        item.kind === "question" && item.status === "completed" ? await api("request", { id: item.id }) : item, inputs)));
+    container.replaceChildren(...(cards.length ? cards : [element("p", "No source drafts yet.", "muted")]));
     if (focusedId) {
         const input = [...container.querySelectorAll("[data-question-input]")].find(node => node.dataset.questionInput === focusedId);
         input?.focus({ preventScroll: true });
@@ -322,7 +330,7 @@ async function renderDrafts() {
     }
 }
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
-    getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build });
+    getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard });
 document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
     tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
     if (node.closest("details")) node.closest("details").open = false;

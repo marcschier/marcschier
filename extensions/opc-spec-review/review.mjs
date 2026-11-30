@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyReplacement, atomic, check, contained, digest } from "./workspace.mjs";
+import { applyReplacement, atomic, check, contained, digest, editSpan, sourceRange } from "./workspace.mjs";
 import { GitHubReview, prKey, revision } from "./github-review.mjs";
 import { latestDirective, nextRuleNumber, readRules, rulesFile, ruleText, validateRule, writeRule } from "./rules.mjs";
 
@@ -15,6 +15,7 @@ const fingerprintThread = thread => digest(JSON.stringify([thread.body, thread.r
 const refused = error => /\bHTTP (?:400|401|403|404|422|429)\b/.test(error.message);
 const localKey = item => `local:${item.id}`;
 const remoteKey = item => `github:${item.id}`;
+const openDraft = item => item && !item.conversation && !item.resolved && ["draft", "staged"].includes(item.state);
 const terminal = new Set(["rejected", "cancelled", "complete", "failed", "applied"]);
 const proposalState = item => item.state === "edit" || item.state === "rule";
 
@@ -65,7 +66,7 @@ export class ReviewDesk {
                 const { id, request, directive, error } = this.ruleRequest(record, snapshot.pr, thread, registry, previous);
                 return { id, pending: !!request, directive, error };
             };
-            for (const draft of snapshot.drafts) draft.ruleStatus = summarize(draft);
+            for (const draft of snapshot.drafts) if (!draft.conversation) draft.ruleStatus = summarize(draft);
             for (const thread of snapshot.threads) thread.ruleStatus = summarize(thread, snapshot.drafts.find(item => item.remote?.thread === thread.id));
             return { ...snapshot, guidance: registry.text };
         } catch (error) {
@@ -79,7 +80,7 @@ export class ReviewDesk {
             check(typeof marked === "boolean" && typeof key === "string", "Select a thread and rule action.");
             const thread = key.startsWith("local:") ? record.drafts.find(item => localKey(item) === key && !["posted", "submitting"].includes(item.state)) :
                 this.remote.get(spec)?.threads?.find(item => remoteKey(item) === key);
-            check(thread && !thread.resolved, "Choose an open thread in this review.");
+            check(thread && !thread.conversation && !thread.resolved, "Choose an open review thread.");
             record.ruleMarks ??= {};
             if (marked) record.ruleMarks[key] = digest(uuid());
             else {
@@ -146,15 +147,60 @@ export class ReviewDesk {
         });
     }
 
+    addConversation(request, fingerprint, head) {
+        const { id, spec, anchor: element, quote, instruction, created, file, start, end, line, endLine, original, sourceHash, generated } = request;
+        const anchor = { spec, element, quote, file, start, end, line, endLine, original, sourceHash, fingerprint, head,
+            confidence: generated ? "generated" : request.exact ? "exact" : "block" };
+        if (!this.record(spec).drafts.some(item => item.id === id)) this.record(spec).drafts.push({
+            id, body: instruction, created, originalAnchor: anchor, anchor, state: "draft", resolved: false, replies: [], conversation: true,
+        });
+        request.commentId = id;
+    }
+
+    async startConversation(request) {
+        this.addConversation(request, (await this.ws.preview(request.spec)).fingerprint, await this.localHead());
+    }
+
+    migrateConversations() {
+        const roots = new Map(), specs = new Set(this.ws.specs.map(spec => spec.name));
+        let changed = false;
+        for (const request of this.ws.state.requests) {
+            if (!specs.has(request.spec)) continue;
+            if (!request.commentId) {
+                if (request.kind === "question" && !request.parentId && request.file && request.sourceHash && request.anchor) {
+                    this.addConversation(request, null, null);
+                } else {
+                    const root = roots.get(request.parentId ?? request.questionId);
+                    if (!root) continue;
+                    request.commentId = root;
+                }
+                changed = true;
+            }
+            roots.set(request.id, request.commentId);
+        }
+        return changed;
+    }
+
+    projectedAnchor(anchor, preview) {
+        if (!preview || !anchor.file || !Object.hasOwn(preview.files, anchor.file)) return anchor;
+        const current = this.ws.projectRange(anchor, { fingerprint: anchor.fingerprint === null ? undefined : preview.fingerprint, sourceHash: preview.files[anchor.file] });
+        if (current === null) return { ...anchor, needsReanchor: true };
+        return current && (current !== anchor || anchor.fingerprint === null) ? { ...current, fingerprint: preview.fingerprint, sourceMapped: true } : anchor;
+    }
+
     async updateDraft(input) {
         return this.ws.exclusive(async () => {
             const record = this.record(input.spec);
             const draft = record.drafts.find(item => item.id === input.id);
             check(draft && ["draft", "staged"].includes(draft.state) && !draft.noteWrite, "Only an unposted local draft can be changed.");
             switch (input.action) {
-                case "stage": draft.state = "staged"; break;
+                    case "stage": check(!draft.conversation, "This conversation is local-only."); draft.state = "staged"; break;
                 case "unstage": draft.state = "draft"; break;
-                case "reanchor": draft.anchor = await this.anchor(input); draft.state = "draft"; break;
+                case "reanchor":
+                    draft.anchor = await this.anchor(input);
+                    draft.reanchored = true;
+                    draft.state = "draft";
+                    break;
                 case "edit": draft.body = bounded(input.body, "Comment"); break;
                 case "discard": record.drafts.splice(record.drafts.indexOf(draft), 1); break;
                 default: throw new Error("Unknown draft action.");
@@ -165,7 +211,7 @@ export class ReviewDesk {
 
     async stageAll(spec) {
         return this.ws.exclusive(async () => {
-            for (const draft of this.record(spec).drafts) if (draft.state === "draft" && !draft.resolved && !draft.noteWrite) draft.state = "staged";
+            for (const draft of this.record(spec).drafts) if (openDraft(draft) && draft.state === "draft" && !draft.noteWrite) draft.state = "staged";
             await this.ws.save();
         });
     }
@@ -240,15 +286,34 @@ export class ReviewDesk {
             if (!candidates.has(thread.path)) {
                 try {
                     const source = await this.ws.source(thread.path);
-                    candidates.set(thread.path, same(source, await this.ws.command("git", ["show", `${pr.head}:${thread.path}`])) ? digest(source) : null);
+                    const committed = await this.ws.command("git", ["show", `${pr.head}:${thread.path}`]);
+                    candidates.set(thread.path, same(source, committed) ? source :
+                        this.ws.state.accepted.find(change => change.file === thread.path && same(change.before, committed))?.before);
                 } catch (error) {
                     if (error.code !== "ENOENT" && !String(error.stderr).includes("does not exist in")) throw error;
                     candidates.set(thread.path, null);
                 }
             }
-            thread.pinHash = candidates.get(thread.path);
+            const text = candidates.get(thread.path);
+            const line = thread.startLine ?? thread.line;
+            if (text && line >= 1 && thread.line >= line && thread.line <= text.split("\n").length - Number(text.endsWith("\n"))) {
+                const { start, end } = sourceRange(text, line, thread.line);
+                thread.pin = { file: thread.path, sourceHash: digest(text), line, endLine: thread.line, start, end, original: text.slice(start, end) };
+            }
         }
         return threads;
+    }
+
+    projectedPin(thread, preview) {
+        const sourceHash = preview?.files[thread.path];
+        return thread.pin && sourceHash ? this.ws.projectRange(thread.pin, { sourceHash }) : null;
+    }
+
+    projectedSource(source, preview) {
+        if (!source || !preview) return null;
+        const sourceHash = preview.files?.[source.file];
+        if (preview.files && !sourceHash) return null;
+        return this.ws.projectRange(source, { fingerprint: preview.fingerprint, sourceHash });
     }
 
     async refresh(spec) {
@@ -305,15 +370,28 @@ export class ReviewDesk {
     snapshot(spec) {
         const local = this.record(spec, false);
         const remote = this.remote.get(spec);
+        const preview = this.ws.previews.get(spec);
         const batches = (local?.batches ?? []).map(({ document, ...batch }) => ({ ...batch, items: batch.items.map(({ target, version, ...item }) => ({
             ...item, key: target.key, title: target.body.slice(0, 120), source: target.source && { file: target.source.file, original: target.source.original },
+            stale: !!preview && (item.state === "edit" && !item.applied && !this.projectedSource(target.source, preview) ||
+                item.state === "rule" && !item.appliedRule && document?.fingerprint !== preview.fingerprint),
             ruleRequest: target.rule && { id: target.rule.id, previous: target.rule.previous },
             proposedRule: item.rule && ruleText(target.rule.id, item.rule),
         })) }));
         return { pr: remote?.pr ?? local?.pr ?? null, stale: remote?.stale ?? null, needsRefresh: !!local?.pr && !remote,
             drafts: (local?.drafts ?? []).map(({ anchor, originalAnchor, ...item }) => ({
-                ...item, anchor: this.publicAnchor(anchor), originalAnchor: this.publicAnchor(originalAnchor),
-            })), batches, threads: remote?.threads ?? [], conversation: remote?.conversation ?? [], reviews: remote?.reviews ?? [],
+                ...item, anchor: this.publicAnchor(this.projectedAnchor(anchor, preview)), originalAnchor: this.publicAnchor(originalAnchor),
+            })), batches, threads: (remote?.threads ?? []).map(({ pin, ...thread }) => {
+                const current = this.projectedPin({ ...thread, pin }, preview);
+                return { ...thread, placement: current && { line: current.line, endLine: current.endLine, sourceHash: current.sourceHash } };
+            }), conversation: remote?.conversation ?? [], reviews: remote?.reviews ?? [],
+            requests: this.ws.state.requests.filter(item => item.spec === spec && item.commentId)
+                .map(item => {
+                    const { id, commentId, kind, status, instruction, message, explanation, generated, original, replacement, file } = item;
+                    const hash = preview?.files[file];
+                    return { id, spec, commentId, kind, status, instruction, message, explanation, generated, original, replacement,
+                        stale: status === "proposed" && !!hash && !this.ws.projectRange(item, { sourceHash: hash }) };
+                }),
             bulkEnabled: this.github.bulkEnabled, threadWrites: local?.threadWrites ?? {} };
     }
 
@@ -325,7 +403,7 @@ export class ReviewDesk {
         const viewer = await this.github.viewer();
         check(viewer, "GitHub did not identify the account that would submit this review.");
         const drafts = record.drafts.filter(item => item.state === "staged" && !item.resolved && !item.noteWrite);
-        const placements = await this.github.eligible(pr, drafts.map(item => item.anchor));
+        const placements = await this.github.eligible(pr, drafts.map(item => this.projectedAnchor(item.anchor, this.ws.previews.get(spec))));
         await this.assertRevision(record, revision(pr));
         return { pr, viewer, enabled: this.github.bulkEnabled, entries: drafts.map(({ id, body }, i) => ({ id, body, ...placements[i] })) };
     }
@@ -378,11 +456,11 @@ export class ReviewDesk {
 
     async notePreview(spec, id) {
         const record = this.record(spec);
+        const draft = record.drafts.find(item => item.id === id);
+        check(draft && !draft.conversation && ["draft", "staged"].includes(draft.state) && !draft.noteWrite, "This draft is not eligible for a conversation note.");
         const pr = await this.live(record);
         const viewer = await this.github.viewer();
         check(viewer, "GitHub did not identify the posting account.");
-        const draft = record.drafts.find(item => item.id === id);
-        check(draft && ["draft", "staged"].includes(draft.state) && !draft.noteWrite, "This draft is not eligible for a conversation note.");
         const { quote, file, line, head } = draft.anchor;
         const cite = file ? `${file}${line ? `:${line}` : ""}` : `Rendered ${spec} (no source range)`;
         return { pr, viewer, body: `Specification review note (not inline)\n\n${cite} at ${head.slice(0, 12)}${quote ? `\n\n> ${quote}` : ""}\n\n${draft.body}` };
@@ -467,20 +545,21 @@ export class ReviewDesk {
         const fresh = preview && preview.fingerprint === await this.ws.fingerprint(spec);
         const out = [];
         for (const draft of record.drafts) {
-            if (draft.resolved || draft.state === "posted" || draft.state === "submitting") continue;
+            if (!openDraft(draft)) continue;
             const anchor = draft.anchor;
             out.push({ key: localKey(draft), body: draft.body, replies: draft.replies, quote: anchor.quote,
-                version: fingerprintThread(draft), source: fresh && anchor.fingerprint === preview.fingerprint &&
-                    anchor.start !== undefined && anchor.sourceHash === preview.files[anchor.file] ? anchor : null });
+                version: fingerprintThread(draft), source: fresh && anchor.start !== undefined ? this.projectedSource(anchor, preview) ?? null : null });
         }
+        if (!pr) return out;
         for (const thread of await this.pin(pr, threads)) {
             if (thread.resolved || !thread.rootId) continue;
             let source = null;
             const knownDocument = !!preview && Object.values(preview.map).some(value => value.file === thread.path);
             const priorLocal = record.drafts.find(item => item.remote?.thread === thread.id);
             if (!knownDocument && !priorLocal && !thread.path?.startsWith(`source/${spec}/`)) continue;
-            if (fresh && thread.pinHash && thread.pinHash === preview.files[thread.path]) {
-                const candidates = Object.entries(preview.map).filter(([, value]) => value.file === thread.path && value.line <= (thread.startLine ?? thread.line) && (value.endLine ?? value.line) >= thread.line);
+            const pin = fresh && this.projectedPin(thread, preview);
+            if (pin) {
+                const candidates = Object.entries(preview.map).filter(([, value]) => value.file === thread.path && value.line <= pin.line && (value.endLine ?? value.line) >= pin.endLine);
                 candidates.sort(([, a], [, b]) => ((a.endLine ?? a.line) - a.line) - ((b.endLine ?? b.line) - b.line));
                 const span = ([, a]) => (a.endLine ?? a.line) - a.line;
                 if (candidates.length && (candidates.length === 1 || span(candidates[0]) < span(candidates[1]))) {
@@ -497,15 +576,19 @@ export class ReviewDesk {
     async startBatch(input, instanceId) {
         let message;
         const record = this.record(input.spec);
-        check(input.all === true || Array.isArray(input.keys) && input.keys.length > 0, "Select open threads to address.");
-        const pr = await this.assertRevision(record, input.revision);
-        const threads = await this.github.threads(pr);
+        check(input.all === true || Array.isArray(input.keys) && input.keys.length > 0, "Select open comments to address.");
+        const linked = Boolean(record.pr);
+        check(linked ? typeof input.revision === "string" : input.revision == null, "The linked PR changed. Refresh before starting a batch.");
+        const pr = linked ? await this.assertRevision(record, input.revision) : null;
+        const threads = pr ? await this.github.threads(pr) : [];
         const batch = await this.ws.exclusive(async () => {
+            check(pr || !record.pr, "A PR was linked before this batch started. Refresh before retrying.");
             check(!record.batches.some(job => ["queued", "running", "applying", "recovery"].includes(job.state)), "A batch is already active or needs recovery.");
+            const checkout = pr ? { revision: revision(pr) } : { revision: null, localHead: await this.localHead() };
             const registry = await readRules(this.ws.root);
             const targets = await this.targets(input.spec, record, pr, threads);
             const chosen = input.all === true ? targets : targets.filter(item => input.keys.includes(item.key));
-            check(chosen.length && (input.all === true || chosen.length === new Set(input.keys).size), "Some selected threads are no longer open or do not belong to this document. Refresh.");
+            check(chosen.length && (input.all === true || chosen.length === new Set(input.keys).size), "No matching open comments, or some selected comments are no longer eligible. Refresh.");
             const requested = new Set();
             let nextNumber = nextRuleNumber(registry);
             for (const target of chosen) {
@@ -519,7 +602,7 @@ export class ReviewDesk {
                 requested.add(request.id);
                 target.rule = { ...request, previous: registry.rules.get(request.id)?.text };
             }
-            const job = { id: uuid(), attempt: uuid(), state: "queued", created: new Date().toISOString(), revision: revision(pr), spec: input.spec,
+            const job = { id: uuid(), attempt: uuid(), state: "queued", created: new Date().toISOString(), ...checkout, spec: input.spec,
                 rulesHash: registry.digest, document: requested.size ? await this.ruleDocument(input.spec) : null,
                 items: chosen.map(({ version, ...target }) => ({ id: uuid(), target, version, state: "queued" })) };
             record.batches.push(job);
@@ -572,7 +655,11 @@ For other items report edit (one proposed full replacement of the original range
             const body = bounded(input.body, "Outcome");
             if (input.outcome === "edit") {
                 check(item.target.source && typeof input.replacement === "string" && input.replacement.length < 2_000_000, "No editable range or invalid replacement.");
-                applyReplacement(await this.ws.source(item.target.source.file), { ...item.target.source, replacement: input.replacement });
+                const text = await this.ws.source(item.target.source.file);
+                const current = this.projectedSource(item.target.source, { fingerprint: await this.ws.fingerprint(job.spec),
+                    files: { [item.target.source.file]: digest(text) } });
+                check(current, "Publication inputs changed or the proposed range was edited. Start a new proposal.");
+                applyReplacement(text, { ...current, replacement: input.replacement });
                 check(item.target.source.original !== input.replacement, "Use a reply-only outcome when no edit is needed.");
                 item.replacement = input.replacement;
             }
@@ -611,12 +698,21 @@ For other items report edit (one proposed full replacement of the original range
         });
     }
 
+    async localHead() {
+        await this.ws.assertBranch();
+        return (await this.ws.command("git", ["rev-parse", "HEAD"])).trim();
+    }
+
     async assertTargets(job, record, items, requireOriginalHead) {
-        const pr = requireOriginalHead ? await this.assertRevision(record, job.revision) : await this.live(record);
-        const remote = items.some(item => item.target.threadId) ? await this.github.threads(pr) : [];
+        const isLocal = job.revision === null;
+        if (isLocal) check(await this.localHead() === job.localHead, "The checkout HEAD changed after this batch started. Start a new batch.");
+        const pr = isLocal ? null : requireOriginalHead ? await this.assertRevision(record, job.revision) : await this.live(record);
+        const remote = pr && items.some(item => item.target.threadId) ? await this.github.threads(pr) : [];
         for (const item of items) {
             const local = item.target.key.startsWith("local:") ? record.drafts.find(draft => localKey(draft) === item.target.key) : null;
-            const transferred = local?.remote && !requireOriginalHead;
+            if (isLocal) check(openDraft(local) && !local.remote,
+                "A local draft is no longer open or has been posted. Refresh and start a new batch.");
+            const transferred = pr && local?.remote && !requireOriginalHead;
             if (transferred && !remote.length) remote.push(...await this.github.threads(pr));
             const thread = local ?? remote.find(entry => entry.id === item.target.threadId);
             check(thread && !thread.resolved && fingerprintThread(thread) === item.version,
@@ -629,23 +725,31 @@ For other items report edit (one proposed full replacement of the original range
         return this.ws.exclusive(async () => {
             check(input.confirm === true && Array.isArray(input.items) && input.items.length, "Confirm applying selected proposals locally.");
             const { job, record } = this.batch(input.id);
-            check(job.state === "complete", "The batch is not ready to apply.");
+            check(["complete", "applied"].includes(job.state), "The batch is not ready to apply.");
             const edits = job.items.filter(item => input.items.includes(item.id));
-            check(edits.length === new Set(input.items).size && edits.every(proposalState), "Choose only available rule and edit proposals.");
+            check(edits.length === new Set(input.items).size &&
+                edits.every(item => proposalState(item) && !item.applied && !item.appliedRule && !item.publishedReply), "Choose only available rule and edit proposals.");
             const { pr, remote } = await this.assertTargets(job, record, edits, true);
             const registry = await readRules(this.ws.root);
             check(!Object.hasOwn(job, "rulesHash") || registry.digest === job.rulesHash, `${rulesFile} changed after the batch started. Start a new batch.`);
             const fingerprint = await this.ws.fingerprint(job.spec);
-            check(edits.every(item => (item.rule ? job.document.fingerprint : item.target.source.fingerprint) === fingerprint),
-                "Publication inputs changed after this batch started. Rebuild and address the current content.");
-            const groups = new Map();
+            const groups = new Map(), fixed = new Map();
+            const groupFor = async file => {
+                if (!groups.has(file)) {
+                    const before = await this.ws.source(file);
+                    groups.set(file, { before, sourceHash: digest(before), items: [] });
+                };
+                return groups.get(file);
+            }
             let rulesAfter = registry.text;
             const verifiedDocument = new Set();
             for (const item of edits) {
                 if (item.rule) {
+                    check(job.document.fingerprint === fingerprint, "Publication inputs changed after the rule review. Rebuild and address the current content.");
                     for (const [file, hash] of Object.entries(job.document.files)) {
                         if (verifiedDocument.has(file)) continue;
-                        check(digest(await this.ws.source(file)) === hash, `${file} changed after the document was reviewed.`);
+                        const currentHash = groups.get(file)?.sourceHash ?? digest(await this.ws.source(file));
+                        check(currentHash === hash, `${file} changed after the document was reviewed.`);
                         verifiedDocument.add(file);
                     }
                     const prior = record.drafts.find(draft => item.target.threadId && draft.remote?.thread === item.target.threadId);
@@ -654,15 +758,17 @@ For other items report edit (one proposed full replacement of the original range
                     const current = this.ruleRequest(record, pr, thread, registry, prior);
                     check(current.request === item.target.rule.request && !current.error, "The rule request changed. Address the current thread in a new batch.");
                     for (const request of item.target.rule.consume) rulesAfter = writeRule(rulesAfter, item.target.rule.id, item.rule, item.target.rule.thread, request);
-                }
-                for (const source of item.rule ? item.edits : [{ ...item.target.source, replacement: item.replacement }]) {
-                    if (!groups.has(source.file)) groups.set(source.file, []);
-                    groups.get(source.file).push(source);
+                    for (const edit of item.edits) (await groupFor(edit.file)).items.push({ ...edit });
+                } else {
+                    const file = item.target.source.file;
+                    const group = await groupFor(file);
+                    const source = this.projectedSource(item.target.source, { fingerprint, files: { [file]: group.sourceHash } });
+                    check(source, "Publication inputs changed or a proposal overlaps an applied edit. Rebuild and address the current content.");
+                    group.items.push({ ...source, replacement: item.replacement, itemId: item.id });
                 }
             }
             const writes = [];
-            for (const [file, items] of groups) {
-                const before = await this.ws.source(file);
+            for (const [file, { before, sourceHash: beforeHash, items }] of groups) {
                 const unique = [];
                 for (const entry of items.sort((a, b) => b.start - a.start || b.end - a.end)) {
                     applyReplacement(before, entry);
@@ -673,18 +779,30 @@ For other items report edit (one proposed full replacement of the original range
                 }
                 let after = before;
                 for (const entry of unique) {
-                    const replacement = entry.replacement.replace(/\r\n|\r|\n/g, before.includes("\r\n") ? "\r\n" : "\n");
-                    after = after.slice(0, entry.start) + replacement + after.slice(entry.end);
+                    entry.normalized = entry.replacement.replace(/\r\n|\r|\n/g, before.includes("\r\n") ? "\r\n" : "\n");
+                    after = after.slice(0, entry.start) + entry.normalized + after.slice(entry.end);
                 }
                 const id = uuid();
-                writes.push({ id, file, before, after, beforeHash: digest(before), afterHash: digest(after), target: await contained(this.ws.root, file) });
+                const afterHash = digest(after), ascending = unique.toReversed();
+                let offset = 0;
+                const byStart = new Map();
+                for (const entry of ascending) {
+                    const start = entry.start + offset, end = start + entry.normalized.length;
+                    if (entry.normalized) byStart.set(entry.start, { file, start, end, original: entry.normalized, sourceHash: afterHash });
+                    offset += entry.normalized.length - (entry.end - entry.start);
+                }
+                for (const item of items) if (item.itemId) fixed.set(item.itemId, byStart.get(item.start));
+                writes.push({ id, file, before, after, beforeHash, afterHash, spans: ascending.map(entry => editSpan(before, entry)),
+                    target: await contained(this.ws.root, file) });
             }
+            await this.ws.fingerprintChanges(job.spec, writes);
             if (rulesAfter !== registry.text) writes.push({ id: uuid(), file: rulesFile, before: registry.text, after: rulesAfter,
                 beforeHash: registry.digest, afterHash: digest(rulesAfter), target: registry.target });
             job.state = "applying";
-            job.writes = writes.map(({ id }) => id);
-            for (const { id, file, before, beforeHash, afterHash } of writes) {
-                this.ws.state.accepted.push({ id, file, before, beforeHash, afterHash });
+            job.pendingWrites = writes.map(({ id }) => id);
+            job.writes = [...(job.writes ?? []), ...job.pendingWrites];
+            for (const { id, file, before, beforeHash, afterHash, spans, fingerprints } of writes) {
+                this.ws.state.accepted.push({ id, file, before, beforeHash, afterHash, spans, fingerprints });
                 this.ws.state.requests.push({ id, kind: "edit", status: "applying", spec: job.spec, file,
                     instruction: "Apply reviewed batch changes", created: new Date().toISOString() });
             }
@@ -693,7 +811,7 @@ For other items report edit (one proposed full replacement of the original range
             try {
                 for (const write of writes) {
                     const current = write.file === rulesFile ? (await readRules(this.ws.root)).digest : digest(await this.ws.source(write.file));
-                    check(current === write.beforeHash, `Source changed before writing ${write.file}. Use Activity or Undo to recover.`);
+                    check(current === write.beforeHash, `Source changed before writing ${write.file}. Check the batch and use Undo to recover.`);
                     await atomic(write.target, write.after);
                     this.ws.state.requests.find(request => request.id === write.id).status = "accepted";
                     await this.ws.save();
@@ -708,14 +826,16 @@ For other items report edit (one proposed full replacement of the original range
             }
             for (const item of edits) {
                 if (item.rule) {
-                    item.appliedRule = { id: item.target.rule.id, text: ruleText(item.target.rule.id, item.rule),
-                        files: [...new Set([rulesFile, ...item.edits.map(edit => edit.file)])] };
+                    const files = [...new Set([rulesFile, ...item.edits.map(edit => edit.file)])];
+                    item.appliedRule = { id: item.target.rule.id, text: ruleText(item.target.rule.id, item.rule), files,
+                        writes: writes.filter(write => files.includes(write.file)).map(write => write.id) };
                     continue;
                 }
                 const write = writes.find(entry => entry.file === item.target.source.file);
-                item.applied = { file: write.file, hash: write.afterHash, normalizedHash: digest(write.after.replaceAll("\r\n", "\n")) };
+                item.applied = { id: write.id, file: write.file, hash: write.afterHash, normalizedHash: digest(write.after.replaceAll("\r\n", "\n")), fixed: fixed.get(item.id) };
             }
             job.state = "applied";
+            delete job.pendingWrites;
             await this.ws.save();
         });
     }
@@ -723,6 +843,7 @@ For other items report edit (one proposed full replacement of the original range
     async readyReplies(id) {
         const { job, record } = this.batch(id);
         check(["complete", "applied", "cancelled"].includes(job.state), "Wait for or cancel the batch before reviewing replies.");
+        check(job.revision !== null, "Replies from a local batch are drafts on their comments, not GitHub replies.");
         const pr = await this.live(record);
         const viewer = await this.github.viewer();
         check(viewer, "GitHub did not identify the posting account.");
@@ -746,7 +867,11 @@ For other items report edit (one proposed full replacement of the original range
             if (item.applied) {
                 try {
                     const text = await this.ws.command("git", ["show", `${pr.head}:${item.applied.file}`]);
-                    if (digest(text.replaceAll("\r\n", "\n")) !== item.applied.normalizedHash) reason = "The accepted fix is not verified on the PR head.";
+                    if (digest(text.replaceAll("\r\n", "\n")) !== item.applied.normalizedHash) {
+                        const local = item.applied.fixed && await this.ws.source(item.applied.file);
+                        if (!local || !same(local, text) || !this.ws.projectRange(item.applied.fixed, { sourceHash: digest(local) }))
+                            reason = "The accepted fix is not verified on the PR head.";
+                    }
                 } catch (error) {
                     if (!String(error.stderr).match(/does not exist in|bad object|not a valid object/i)) throw error;
                     reason = "The PR head or fixed source is not available locally.";
