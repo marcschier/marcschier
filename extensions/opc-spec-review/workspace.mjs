@@ -271,6 +271,17 @@ export class ReviewWorkspace {
         }
         return undefined;
     }
+    matchesReviewedFile(file, beforeHash, currentHash) {
+        let hash = beforeHash;
+        if (hash === currentHash) return true;
+        for (const change of this.state.accepted) {
+            if (change.file !== file || change.beforeHash !== hash ||
+                this.state.requests.find(request => request.id === change.id)?.status !== "accepted") continue;
+            hash = change.afterHash;
+            if (hash === currentHash) return true;
+        }
+        return false;
+    }
     async build(name) {
         this.spec(name);
         return this.exclusive(async () => {
@@ -523,7 +534,7 @@ export class ReviewWorkspace {
                 if (!job.writes?.includes(change.id)) continue;
                 for (const item of job.items) {
                     if (item.publishedReply) continue;
-                    if (item.applied && (item.applied.id ? item.applied.id === change.id : item.applied.file === change.file)) delete item.applied;
+                    if (item.applied && (item.applied.files ?? [item.applied]).some(file => file.id ? file.id === change.id : file.file === change.file)) delete item.applied;
                     if (item.appliedRule && (item.appliedRule.writes?.includes(change.id) ?? item.appliedRule.files.includes(change.file))) delete item.appliedRule;
                 }
                 if (["applying", "recovery"].includes(job.state) && (job.pendingWrites ?? job.writes).every(id => !this.state.accepted.some(saved => saved.id === id))) {

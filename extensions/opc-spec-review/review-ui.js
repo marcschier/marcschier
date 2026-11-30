@@ -237,7 +237,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
 
     function allThreads() {
         const associated = new Map(snapshot.drafts.filter(item => item.remote?.thread).map(item => [item.remote.thread, item]));
-        return [
+        const threads = [
             ...snapshot.drafts.filter(item => item.state !== "posted").map(item => ({
                 ...item, key: localKey(item), author: "You", local: true, placement: locate(item.anchor), root: item.id,
             })),
@@ -245,6 +245,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 const related = associated.get(item.id);
                 const pin = locate(null, item);
                 return { ...item, key: githubKey(item), placement: pin ? locate(related?.anchor, item) ?? pin : null,
+                    sourceLine: item.placement?.line,
                     localRoot: related?.id,
                     replies: [...(related?.replies ?? []), ...item.replies],
                     anchor: related?.anchor,
@@ -252,6 +253,18 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 };
             }),
         ];
+        return threads.map(thread => {
+            const placement = thread.placement;
+            if (!placement) return { thread };
+            const start = placement.range?.cloneRange() ?? placement.node.ownerDocument.createRange();
+            if (!placement.range) start.selectNodeContents(placement.node);
+            start.collapse(true);
+            return { thread, start };
+        }).sort((a, b) => {
+            if (!a.start || !b.start) return Number(!a.start) - Number(!b.start);
+            return a.start.compareBoundaryPoints(Range.START_TO_START, b.start) ||
+                (a.thread.anchor?.line ?? a.thread.sourceLine ?? 0) - (b.thread.anchor?.line ?? b.thread.sourceLine ?? 0);
+        }).map(({ thread }) => thread);
     }
     function jump(key, toCard) {
         const threads = allThreads();
@@ -313,8 +326,9 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (thread.state === "staged") return "Staged locally";
         return "Local draft";
     }
-    const editableProposal = item => (item.state === "edit" || item.state === "rule") &&
+    const editableProposal = item => ["edit", "expanded", "rule"].includes(item.state) &&
         !item.stale && !item.applied && !item.appliedRule && !item.publishedReply;
+    const ordinaryProposal = item => editableProposal(item) && !item.expanded;
     const pendingReply = item => (item.state === "reply" || item.applied || item.appliedRule) &&
         !item.publishedReply && !item.replyWrite;
     function threadCard(thread, open) {
@@ -504,23 +518,28 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
 
     function selectedEdits(job) {
-        const available = job.items.filter(editableProposal).map(item => item.id);
+        const available = job.items.filter(ordinaryProposal).map(item => item.id);
         const selected = chosenEdits.get(job.id);
         return selected ? new Set(available.filter(id => selected.has(id))) : new Set(available);
     }
 
     async function applyEdits(job, selected, sendRules = false) {
         if (!selected.size) throw new Error("Select one or more compatible proposals.");
+        const expanded = job.items.find(item => item.expanded && selected.has(item.id));
+        if (expanded && (selected.size !== 1 || job.items.some(ordinaryProposal)))
+            throw new Error("Apply the ordinary proposals first, then approve one larger change at a time.");
         const rules = job.items.filter(item => item.state === "rule" && selected.has(item.id));
         const pr = snapshot.pr;
         if (sendRules && (!rules.length || job.revision === null || !prOpen())) throw new Error("Select rules from an open linked review before posting replies.");
         const viewer = sendRules ? await call("review-viewer") : null;
         if (sendRules && !viewer) throw new Error("GitHub did not identify the posting account.");
-        const detail = `Apply ${selected.size} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. `;
-        if (!await confirmAction(sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?", detail +
+        const detail = expanded ? `${expanded.body}\n\nThis proposal goes beyond the comment's context. Apply only this proposal locally? ` :
+            `Apply ${selected.size} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. `;
+        if (!await confirmAction(expanded ? (sendRules ? "Allow this larger change and reply?" : "Allow this larger change?") :
+            (sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?"), detail +
             (sendRules ? `Reply with the exact saved rules on PR #${pr.number} as ${viewer}. Replies without a GitHub thread stay local. No source changes are pushed.` :
                 "Nothing is published or posted."))) return;
-        await call("batch-apply", { id: job.id, items: [...selected], confirm: true });
+        await call("batch-apply", { id: job.id, items: [...selected], confirm: true, ...(expanded && { confirmExpanded: expanded.id }) });
         await rebuild();
         if (!sendRules) return;
         const ready = await call("batch-ready", { id: job.id });
@@ -535,15 +554,20 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     function batchItem(job, item) {
         const row = element("section", undefined, "reply batch-item");
         const local = job.revision === null;
-        const status = item.state === "queued" ? job.state : item.state === "edit" || item.state === "reply" ? "Draft reply" : item.state;
+        const status = item.state === "queued" ? job.state : ["edit", "expanded", "reply"].includes(item.state) ? "Draft reply" : item.state;
         row.append(element("p", `Copilot · ${status}`, "meta"));
         if (item.body && !item.localReply && !item.publishedReply) row.append(element("p", item.body, "body"));
         if (item.state === "edit" && item.source) {
             const details = element("details");
             details.append(element("summary", `Proposed edit · ${item.source.file}`), diff(item.source.original, item.replacement));
             row.append(details);
-            if (item.applied) row.append(element("p", "Applied locally", "meta"));
         }
+        if (item.state === "expanded") for (const edit of item.edits) {
+            const details = element("details");
+            details.append(element("summary", `Proposed edit · ${edit.file}`), diff(edit.original, edit.replacement));
+            row.append(details);
+        }
+        if (item.applied) row.append(element("p", "Applied locally", "meta"));
         if (item.stale) row.append(element("p", "Source changed or overlaps another edit. Re-anchor if needed and request a new proposal.", "hint"));
         if (item.ruleRequest) {
             const { id, previous } = item.ruleRequest;
@@ -562,7 +586,15 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 if (item.appliedRule) row.append(element("p", "Rule saved locally", "meta"));
             }
         }
-        if (["complete", "applied"].includes(job.state) && editableProposal(item)) {
+        if (["complete", "applied"].includes(job.state) && editableProposal(item) && item.expanded) {
+            const wait = job.items.some(ordinaryProposal);
+            row.append(element("p", wait ? "Larger change: apply the ordinary proposals first." : "Larger change: review the edits and approve this proposal separately.", "hint"));
+            const apply = button("Review larger change...", () => applyEdits(job, new Set([item.id])));
+            apply.disabled = wait;
+            row.append(apply);
+            if (item.state === "rule" && !local && !wait) row.append(button("Review larger change and reply...", () => applyEdits(job, new Set([item.id]), true)));
+        }
+        if (["complete", "applied"].includes(job.state) && ordinaryProposal(item)) {
             const isRule = item.state === "rule";
             row.append(labeledCheck(isRule ? "Include rule and all its document edits" : "Include in batch apply", selectedEdits(job).has(item.id), value => {
                 const selected = selectedEdits(job);
@@ -592,11 +624,13 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             card.append(element("h3", `${local ? "Address local drafts" : "Address comments"} · ${job.state}`), element("p", `${job.items.filter(item => item.state !== "queued").length} of ${job.items.length} outcomes`, "meta"));
             if (job.error) card.append(element("p", job.error, "hint"));
             if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(true); }));
-            if (["complete", "applied"].includes(job.state) && job.items.some(editableProposal)) {
-                const hasRules = job.items.some(item => item.state === "rule" && editableProposal(item));
+            if (["complete", "applied"].includes(job.state) && job.items.some(ordinaryProposal)) {
+                const hasRules = job.items.some(item => item.state === "rule" && ordinaryProposal(item));
                 if (hasRules && !local) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true)));
                 card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => applyEdits(job, selectedEdits(job))));
             }
+            if (["complete", "applied"].includes(job.state) && job.items.some(item => item.expanded && editableProposal(item)))
+                card.append(element("p", "Review larger changes on their comments after applying the ordinary proposals.", "hint"));
             if (!local && ["complete", "applied", "cancelled"].includes(job.state) && job.items.some(pendingReply))
                 card.append(button("Review prepared replies...", () => replyDialog(job.id)));
             return card;

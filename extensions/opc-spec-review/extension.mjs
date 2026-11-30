@@ -18,7 +18,7 @@ const actions = [
     ["report_request", "Answer a selection question, report a failed rewrite, or report a requested GitHub operation's result.", object({ requestId: string, message: string, failed: { type: "boolean" } }, ["requestId", "message"]), input => workspace.report(input)],
     ["read_batch", "Read the frozen targets of an editor-started comment batch.", object({ batchId: string }, ["batchId"]), input => workspace.review.readBatch(input.batchId)],
     ["report_batch", "Stage one item outcome; never apply changes or post a reply.", object({
-        batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "reply", "blocked", "rule"] },
+        batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "expanded", "reply", "blocked", "rule"] },
         body: string, replacement: { type: "string" },
         rule: object({ group: string, title: string, issue: string, change: string, before: string, after: string }, ["group", "title", "issue", "change", "before", "after"]),
         edits: { type: "array", maxItems: 250, items: object({ file: string, before: string, after: { type: "string" } }, ["file", "before", "after"]) },

@@ -27,8 +27,9 @@ renderer when the publisher or map is unavailable.
    **New comment**, or press Ctrl+Alt+M. You can also focus a section or place
    the caret in it. Ctrl+Enter saves the draft locally; Escape returns to the
    document. Switch between **In context** for margin notes and **All threads**
-   to see resolved or unplaced threads. Use the chevron to collapse a comment
-   to a one-line summary or expand it again. Click the comment body or choose
+   to see resolved or unplaced threads. Anchored comments follow document order;
+   unplaced threads and batch controls come after them. Use the chevron to
+   collapse a comment to a one-line summary or expand it again. Click the comment body or choose
    **Show in document** to jump to its anchor. The pane splitter supports both
    pointer and keyboard resizing.
 2. **Link a PR.** After the first draft, the canvas suggests linking an existing
@@ -46,8 +47,10 @@ renderer when the publisher or map is unavailable.
 4. **Address a batch.** Choose **Address selected** or **Address all open** to ask
    Copilot once, even before you have a PR or a change commit. Review the draft
    reply and proposed Markdown change on each comment. Apply edits separately
-   or select compatible edits to apply together. Verified, non-overlapping
-   anchors and proposals shift when the canvas applies an edit. If the selected
+   or select compatible edits to apply together. Changes beyond the comment's
+   context, such as section edits or reordering, remain pending while ordinary
+   changes are available. Review and approve each larger proposal separately.
+   Verified, non-overlapping anchors and proposals shift when the canvas applies an edit. If the selected
    passage changed, re-anchor the local comment before asking again. GitHub's
    original thread position stays unchanged. Neither asking
    nor applying commits, pushes, or posts anything. Use **Publish source edits**

@@ -461,6 +461,42 @@ test("applying one comment moves other anchors and preserves non-overlapping pro
     assert.equal(await workspace.source(file), content);
 });
 
+test("larger proposals wait for ordinary edits and require individual approval", async t => {
+    const { workspace, file, content, make, refreshPreview } = await fixture(t);
+    const { review: desk } = workspace, spec = "Demo";
+    await desk.saveDraft(await make("requirement"));
+    await desk.saveDraft(await make("Scope"));
+    await desk.saveDraft(await make("bold"));
+    const { id } = await desk.startBatch({ spec, all: true }, "panel");
+    const job = await desk.readBatch(id);
+    const [normal, heading, wider] = job.items.map(item => item.itemId);
+    const report = (itemId, outcome, fields) => desk.reportBatch({ batchId: id, attempt: job.attempt, itemId, outcome, body: "Reviewed.", ...fields });
+    await report(normal, "edit", { replacement: "rule" });
+    await report(heading, "edit", { replacement: "Applicability" });
+    await assert.rejects(report(wider, "expanded", { edits: [{ file: "source/Other/spec.md", before: "Another line.", after: "Moved line." }] }), /authored Markdown/);
+    await report(wider, "expanded", { edits: [{ file, before: "Another line.", after: "A separate section." }] });
+    assert.deepEqual(desk.snapshot(spec).batches[0].items.map(item => item.expanded), [false, true, true]);
+    const apply = (items, confirmExpanded) => desk.applyBatch({ id, items, confirm: true, confirmExpanded });
+    await assert.rejects(apply([heading], heading), /ordinary proposals/);
+    await assert.rejects(apply([normal, wider], wider), /one larger change/);
+    assert.equal(await workspace.source(file), content);
+
+    await apply([normal]);
+    const normalText = content.replace("requirement", "rule");
+    assert.equal(await workspace.source(file), normalText);
+    await refreshPreview();
+    assert.equal(desk.snapshot(spec).batches[0].items[2].stale, false);
+    await assert.rejects(apply([heading]), /one larger change/);
+    await assert.rejects(apply([heading, wider], heading), /one larger change/);
+    await apply([heading], heading);
+    const withHeading = normalText.replace("Scope", "Applicability");
+    assert.equal(await workspace.source(file), withHeading);
+    await apply([wider], wider);
+    assert.equal(await workspace.source(file), withHeading.replace("Another line.", "A separate section."));
+    await workspace.undo();
+    assert.equal(await workspace.source(file), withHeading);
+});
+
 test("a standalone canvas edit preserves pending comment proposals without trusting an outside edit", async t => {
     const { workspace, file, content, make, input, root, refreshPreview } = await fixture(t);
     const { review: desk } = workspace;
@@ -594,7 +630,7 @@ const sampleRule = {
     change: "Name the type of obligation explicitly.", before: "It follows the requirement.", after: "It follows the safety requirement.",
 };
 
-test("an unlinked rule and ordinary edit apply together without GitHub", async t => {
+test("an unlinked rule with out-of-context edits waits for ordinary edits without calling GitHub", async t => {
     const { workspace, root, make, file, content } = await fixture(t);
     workspace.api = async () => assert.fail("Unlinked batches must not call GitHub");
     const { review: desk } = workspace, spec = "Demo";
@@ -605,11 +641,19 @@ test("an unlinked rule and ordinary edit apply together without GitHub", async t
     const job = await desk.readBatch(id);
     const [rule, ordinary] = job.items;
     await desk.reportBatch({ batchId: id, attempt: job.attempt, itemId: rule.itemId, outcome: "rule",
-        body: "Reviewed the document.", rule: sampleRule, edits: [{ file, before: "requirement", after: "safety requirement" }] });
+        body: "Reviewed the document.", rule: sampleRule, edits: [
+            { file, before: "requirement", after: "safety requirement" },
+            { file, before: "**bold**", after: "**important**" },
+        ] });
     await desk.reportBatch({ batchId: id, attempt: job.attempt, itemId: ordinary.itemId, outcome: "edit",
         body: "Changed the next line.", replacement: "Next line" });
-    await desk.applyBatch({ id, items: [rule.itemId, ordinary.itemId], confirm: true });
-    assert.equal(await workspace.source(file), content.replace("requirement", "safety requirement").replace("Another line", "Next line"));
+    await assert.rejects(desk.applyBatch({ id, items: [rule.itemId], confirm: true, confirmExpanded: rule.itemId }), /ordinary proposals/);
+    await desk.applyBatch({ id, items: [ordinary.itemId], confirm: true });
+    const ordinaryText = content.replace("Another line", "Next line");
+    assert.equal(await workspace.source(file), ordinaryText);
+    assert.equal((await readRules(root)).text, null);
+    await desk.applyBatch({ id, items: [rule.itemId], confirm: true, confirmExpanded: rule.itemId });
+    assert.equal(await workspace.source(file), ordinaryText.replace("requirement", "safety requirement").replace("**bold**", "**important**"));
     assert.equal((await readRules(root)).rules.get("RULE-001").title, sampleRule.title);
     await assert.rejects(desk.readyReplies(id), /not GitHub replies/);
     assert.equal(desk.snapshot(spec).pr, null);
@@ -657,7 +701,7 @@ test("the rule checkbox batches whole-document edits, preserves other rules, and
     assert.equal(await workspace.source(file), content);
     assert.equal(await readFile(path.join(root, "rules.md"), "utf8"), external);
     await writeFile(path.join(root, "rules.md"), existing);
-    await desk.applyBatch({ id, items: [report.itemId], confirm: true });
+    await desk.applyBatch({ id, items: [report.itemId], confirm: true, confirmExpanded: report.itemId });
     const registry = await readRules(root);
     assert.equal(registry.rules.get("RULE-006").group, "Terminology");
     assert.match(registry.text, /Preserve this note/);
