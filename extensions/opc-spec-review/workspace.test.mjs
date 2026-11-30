@@ -6,6 +6,7 @@ import os from "node:os";
 import { ReviewWorkspace, digest, sourceRange, applyReplacement, addedLines, contained, parseTarget } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
 import { marker, revision } from "./github-review.mjs";
+import { latestDirective, readRules } from "./rules.mjs";
 
 async function fixture(t) {
     const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-test-"));
@@ -387,6 +388,118 @@ test("batch edits reject overlaps and defer replies claiming a fix until the lin
     assert.match((await desk.readyReplies(id)).entries[0].reason, /not verified/);
     await workspace.undo();
     assert.equal(await workspace.source(file), content);
+});
+
+const sampleRule = {
+    group: "Terminology", title: "Use a specific term", issue: "A vague term hides which obligation applies.",
+    change: "Name the type of obligation explicitly.", before: "It follows the requirement.", after: "It follows the safety requirement.",
+};
+
+test("rule directives recognize explicit keywords but ignore quoted, inline, and fenced examples", () => {
+    const thread = { id: "T1", body: "Please mention `!rule`.\n> !rule\n```\n!rule\n```", replies: [] };
+    assert.equal(latestDirective(thread), null);
+    thread.replies.push({ id: "r1", body: "This should become guidance.\n!rule" }, { id: "r2", body: "!rule RULE-021: cover exceptions" });
+    assert.deepEqual([latestDirective(thread).id, latestDirective(thread).note], ["RULE-021", "cover exceptions"]);
+});
+
+test("the rule checkbox batches whole-document edits, preserves other rules, and informs future rewrites", async t => {
+    const { desk, make, pr, workspace, file, content, root, sends } = await reviewFixture(t);
+    const shared = "source/Demo/appendix.md";
+    await writeFile(path.join(root, shared), "Another requirement in the appendix.\n");
+    const preview = workspace.previews.get("Demo");
+    preview.map.appendix = { file: shared, line: 1, endLine: 1 };
+    preview.files[shared] = digest(await workspace.source(shared));
+    preview.fingerprint = await workspace.fingerprint("Demo");
+    const existing = "# Local guidance\n\n## Terminology\n\nExisting editorial notes.\n\n### RULE-005: Unrelated rule\n\nPreserve this note.\n";
+    await writeFile(path.join(root, "rules.md"), existing);
+    const draft = await desk.saveDraft(await make("requirement"));
+    await desk.markRule({ spec: "Demo", key: `local:${draft.id}`, marked: true });
+    assert.equal((await desk.ruleSnapshot("Demo")).drafts[0].ruleStatus.pending, true);
+    assert.equal(sends.length, 0);
+    await desk.link("Demo");
+    const { id } = await desk.startBatch({ spec: "Demo", all: true, revision: revision(pr) }, "panel");
+    const batch = await desk.readBatch(id);
+    assert.equal(batch.rules, existing);
+    assert.deepEqual(Object.keys(batch.document.files), [shared, file]);
+    assert.equal(batch.items[0].rule.id, "RULE-006");
+    const report = { batchId: id, attempt: batch.attempt, itemId: batch.items[0].itemId, outcome: "rule", rule: sampleRule, body: "Reviewed both document files." };
+    await assert.rejects(desk.reportBatch({ ...report, edits: [{ file: "source/Other/spec.md", before: "foo", after: "bar" }] }), /must be in authored Markdown/);
+    await desk.reportBatch({ ...report, edits: [
+        { file, before: "A **bold** requirement.", after: "A **bold** safety requirement." },
+        { file: shared, before: "Another requirement", after: "Another safety requirement" },
+    ] });
+    assert.equal(await workspace.source(file), content);
+    assert.equal(await readFile(path.join(root, "rules.md"), "utf8"), existing);
+    assert.equal((await desk.readyReplies(id)).entries.length, 0, "A proposed rule is not ready to reply with");
+    const external = `${existing}\nUnrelated concurrent edit.\n`;
+    await writeFile(path.join(root, "rules.md"), external);
+    await assert.rejects(desk.applyBatch({ id, items: [report.itemId], confirm: true }), /rules\.md changed/);
+    assert.equal(await workspace.source(file), content);
+    assert.equal(await readFile(path.join(root, "rules.md"), "utf8"), external);
+    await writeFile(path.join(root, "rules.md"), existing);
+    await desk.applyBatch({ id, items: [report.itemId], confirm: true });
+    const registry = await readRules(root);
+    assert.equal(registry.rules.get("RULE-006").group, "Terminology");
+    assert.match(registry.text, /Preserve this note/);
+    assert.match(await workspace.source(file), /bold\*\* safety requirement/);
+    assert.equal(await workspace.source(shared), "Another safety requirement in the appendix.\n");
+    assert.equal((await desk.ruleSnapshot("Demo")).drafts[0].ruleStatus.pending, false);
+    const ready = await desk.readyReplies(id);
+    assert.match(ready.entries[0].body, /\*\*Before:\*\* It follows the requirement\./);
+    const params = { id, revision: revision(pr), viewer: ready.viewer, confirm: true };
+    await assert.rejects(desk.sendReplies({ ...params, entries: [{ id: report.itemId, body: "Omitted the rule" }] }), /included exactly/);
+    assert.deepEqual(await desk.sendReplies({ ...params, entries: ready.entries }), [{ id: report.itemId, state: "local" }]);
+    await workspace.undo();
+    assert.equal(await readFile(path.join(root, "rules.md"), "utf8"), existing);
+    assert.equal((await desk.readyReplies(id)).entries.length, 0);
+    await workspace.undo();
+    await workspace.undo();
+    await reviewFixtureRulesRewrite(workspace, existing, sends);
+});
+
+async function reviewFixtureRulesRewrite(workspace, guide, sends) {
+    const file = "source/Demo/spec.md", source = await workspace.source(file);
+    workspace.previews.set("Demo", { map: { clause: { file, line: 3 } }, files: { [file]: digest(source) }, fingerprint: await workspace.fingerprint("Demo") });
+    const request = await workspace.createEdit({ spec: "Demo", anchor: "clause", quote: "requirement", sourceHash: digest(source), instruction: "Clarify this" }, "panel");
+    assert.equal((await workspace.readRequestWithRules(request.id)).rules, guide);
+    assert.match(sends.at(-1).prompt, /Apply the repository's rules.md guidance/);
+}
+
+test("a PR directive creates a rule and a later reply revises the same number without reposting an old request", async t => {
+    const { desk, pr, threads, calls, file, root } = await reviewFixture(t);
+    const thread = { id: "T-rule", rootId: 31, path: file, line: 3, side: "RIGHT", body: "Standardize this.\n!rule", replies: [], resolved: false };
+    threads.push(thread);
+    await desk.link("Demo");
+    const run = async expected => {
+        const { id } = await desk.startBatch({ spec: "Demo", all: true, revision: revision(pr) }, "panel");
+        const batch = await desk.readBatch(id);
+        const [item] = batch.items;
+        assert.equal(item.rule.id, "RULE-001");
+        assert.equal(Boolean(item.rule.previous), expected);
+        await desk.reportBatch({ batchId: id, attempt: batch.attempt, itemId: item.itemId, outcome: "rule",
+            body: "Reviewed the document. No additional matches.", rule: { ...sampleRule, ...(expected ? { change: "Name the obligation in prose." } : {}) }, edits: [] });
+        await desk.applyBatch({ id, items: [item.itemId], confirm: true });
+        const ready = await desk.readyReplies(id);
+        assert.deepEqual(await desk.sendReplies({ id, entries: ready.entries, revision: revision(pr), viewer: ready.viewer, confirm: true }), [{ id: item.itemId, state: "posted" }]);
+    };
+    await run(false);
+    const source = await desk.ws.source(file);
+    desk.ws.previews.set("Demo", { map: { clause: { file, line: 3 } }, files: { [file]: digest(source) }, fingerprint: await desk.ws.fingerprint("Demo") });
+    thread.replies.push({ id: "request-revision", body: "!rule: include exceptions", author: "reviewer" });
+    await run(true);
+    const registry = await readRules(root);
+    assert.equal(registry.rules.size, 1);
+    assert.match(registry.rules.get("RULE-001").text, /Name the obligation in prose/);
+    assert.match(calls.at(-1).endpoint, /comments\/31\/replies$/);
+    assert.match(calls.at(-1).body.body, /Revised \*\*RULE-001\*\*/);
+    await desk.refresh("Demo");
+    assert.deepEqual((await desk.ruleSnapshot("Demo")).threads[0].ruleStatus, {
+        id: "RULE-001", pending: false, directive: false, error: null,
+    });
+    await desk.ws.undo();
+    assert.match((await readRules(root)).rules.get("RULE-001").text, /Name the type of obligation explicitly/);
+    await desk.ws.undo();
+    assert.equal((await readRules(root)).text, null, "Undo removes rules.md when the first batch created it");
 });
 test("loopback HTTP requires origin/token, serves actual publication assets with script sandbox", async t => {
     const { workspace } = await fixture(t);

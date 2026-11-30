@@ -93,10 +93,19 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const panelSize = () => evaluate("document.getElementById('review-panel').getBoundingClientRect().width");
     const readerSize = () => evaluate("document.querySelector('.reader').getBoundingClientRect().width");
     const dragDivider = async delta => {
-        const start = await evaluate("(() => { const r=document.getElementById('panel-divider').getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+100}; })()");
+        const start = await evaluate(`(() => {
+            const divider = document.getElementById('panel-divider'), r = divider.getBoundingClientRect();
+            divider.addEventListener('pointerdown', event => { divider.dataset.testPointer = event.pointerId; }, { once: true });
+            return {x:r.x+r.width/2,y:r.y+100};
+        })()`);
         await rpc("Input.dispatchMouseEvent", { type: "mouseMoved", ...start });
         await rpc("Input.dispatchMouseEvent", { type: "mousePressed", ...start, button: "left", buttons: 1, clickCount: 1 });
-        await rpc("Input.dispatchMouseEvent", { type: "mouseMoved", x: start.x + delta, y: start.y, buttons: 1 });
+        await until(() => evaluate("document.body.classList.contains('resizing-panel')"));
+        assert.equal(await evaluate("getComputedStyle(document.getElementById('document')).pointerEvents"), "none");
+        await evaluate(`window.dispatchEvent(new PointerEvent('pointermove', {
+            pointerId: Number(document.getElementById('panel-divider').dataset.testPointer),
+            clientX: ${start.x + delta}, clientY: ${start.y}, buttons: 1,
+        }))`);
         await rpc("Input.dispatchMouseEvent", { type: "mouseReleased", x: start.x + delta, y: start.y, button: "left", buttons: 0, clickCount: 1 });
         await until(() => evaluate("!document.body.classList.contains('resizing-panel')"));
         assert.equal(await evaluate("getComputedStyle(document.getElementById('document')).pointerEvents"), "auto");
@@ -197,6 +206,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await until(() => evaluate("document.getElementById('comments').innerText.includes('Second comment without waiting')"));
     assert.equal(await evaluate("document.getElementById('pr-panel').hidden"), true, "Later comments do not reopen the PR prompt");
     assert.equal(workspace.state.requests.length, 0, "Draft comments dispatch no agent work");
+    const firstDraft = workspace.state.reviews.Demo.drafts[0];
+    await evaluate(`document.getElementById(${JSON.stringify(`thread-local:${firstDraft.id}`)}).querySelector('.rule-mark input').click()`);
+    await until(() => evaluate("document.getElementById('comments').innerText.includes('New repository rule requested')"));
+    assert.equal(workspace.state.requests.length, 0, "Marking a rule waits for the batch");
     await evaluate(`${win}.scrollTo(0, 0); [...document.querySelectorAll('#comments .thread .body')].find(p => p.textContent === 'Second comment without waiting').click()`);
     const jumped = await evaluate(`(() => {
         const frame = document.getElementById('document'), active = document.querySelector('#comments .thread.current');
@@ -209,7 +222,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
     assert(jumped.offset <= 2, "The selected text, not just its section, should be centered in the reader");
     await evaluate("document.querySelector('[data-tab=help]').click()");
     assert.equal(await evaluate("document.getElementById('tab-help').hidden"), false);
-    assert.equal(await evaluate("document.querySelectorAll('#tab-help details').length"), 7);
+    assert.match(await evaluate("document.querySelector('#tab-help').textContent"), /!rule RULE-001/);
     await evaluate("document.querySelectorAll('#tab-help details').forEach(d=>d.open=true)");
     for (const name of ["Stage manual draft", "Ask follow-up", "Request change from answer", "stage local drafts", "Publish source edits...", "Open in separate session", "Publisher diagnostics"]) {
         assert(await evaluate(`document.getElementById('tab-help').innerText.toLowerCase().includes(${JSON.stringify(name.toLowerCase())})`), `Missing help for ${name}`);

@@ -48,7 +48,7 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/decide": check(typeof input.accept === "boolean", "Expected accept flag."); result = await workspace.decide(input.id, input.accept); break;
                     case "api/undo": result = await workspace.undo(); break;
                     case "api/operation": result = await workspace.agentOperation(input, instanceId); break;
-                    case "api/review": result = workspace.review.snapshot(input.spec); break;
+                    case "api/review": result = await workspace.review.ruleSnapshot(input.spec); break;
                     case "api/review-refresh": result = await workspace.review.refresh(input.spec); break;
                     case "api/review-discover": result = await workspace.review.discover(input.spec); break;
                     case "api/review-link": result = await workspace.review.link(input.spec, input.target); break;
@@ -56,6 +56,7 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/review-viewer": result = await workspace.review.github.viewer(); break;
                     case "api/thread-create": result = await workspace.review.saveDraft(input); break;
                     case "api/thread-update": result = await workspace.review.updateDraft(input); break;
+                    case "api/thread-rule": result = await workspace.review.markRule(input); break;
                     case "api/thread-reply": result = await workspace.review.reply(input); break;
                     case "api/thread-resolve": result = await workspace.review.resolve(input); break;
                     case "api/stage-all": result = await workspace.review.stageAll(input.spec); break;

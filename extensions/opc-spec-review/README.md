@@ -59,6 +59,33 @@ in **Activity**. **Undo last edit** protects intervening edits. **More tools**
 contains preview rebuild, diagnostics, help, and opening another repo or PR in
 its own session.
 
+## Turn a comment thread into a rule
+
+Check **Make this a rule** on an open thread, then address it in a batch. A
+GitHub reviewer can do the same by putting `!rule` on its own line in an inline
+comment or reply. Add `!rule: explanation` to clarify the request. Quoted and
+fenced examples aren't commands.
+
+The batch proposes a numbered rule under a topic in the specification
+repository's root `rules.md`. Each rule states the issue, what to change, and
+before and after examples. The batch also reviews the entire current
+specification and proposes any matching changes in its authored Markdown.
+Review the rule and its document changes together in **Activity**.
+**Apply and reply with rules** saves both locally and sends the saved rule to
+its original thread, with one approval. It does not publish source changes
+or resolve the thread. If the thread isn't on GitHub yet, its reply stays local.
+
+To revise a saved rule, add a follow-up and check **Revise** on the same thread,
+or put `!rule` in the follow-up. To refer to a rule by number, write
+`!rule RULE-001` (using its actual number). The existing number is kept.
+Reopen a resolved thread before addressing it again.
+
+Rules apply to every specification in the repository. Canvas rewrites and
+comment batches use the current `rules.md`; the source editor also shows it for
+manual work. Read it when editing specifications outside the canvas. A new
+rule reviews the open specification in that batch, not every specification at
+once. Editorial rules don't override normative requirements.
+
 ## Placement and GitHub limits
 
 - Inline submission currently requires an exact single added line in authored

@@ -292,6 +292,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (thread.state === "staged") return "Staged locally";
         return "Local draft";
     }
+    const editableProposal = item => item.state === "edit" || item.state === "rule";
     function threadCard(thread, open) {
         const card = element("article", undefined, `card thread${active === thread.key ? " current" : ""}`);
         card.id = `thread-${thread.key}`; card.tabIndex = -1;
@@ -303,6 +304,23 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             $("address-selected").disabled = !checked.size;
         }));
         card.append(header);
+        const rule = thread.ruleStatus;
+        if (rule?.id || rule?.pending) card.append(element("p", rule.id ? `${rule.id}${rule.pending ? " · revision requested" : " · repository rule"}` : "New repository rule requested", "hint"));
+        if (rule?.error) card.append(element("p", rule.error, "hint"));
+        if (rule && !thread.resolved && thread.state !== "submitting" && (thread.local || open)) {
+            const mark = labeledCheck(rule.id ? `Revise ${rule.id}` : "Make this a rule", rule.pending, run(async value => {
+                try { await call("thread-rule", { key: thread.key, marked: value }); }
+                finally {
+                    await update(true);
+                    document.getElementById(card.id)?.querySelector(".rule-mark input")?.focus({ preventScroll: true });
+                }
+            }), "rule-mark");
+            if (rule.directive) {
+                mark.querySelector("input").disabled = true;
+                mark.title = "An external !rule directive already requested this action.";
+            }
+            card.append(mark);
+        }
         if (thread.anchor?.quote) card.append(element("blockquote", thread.anchor.quote));
         const original = thread.originalAnchor;
         if (original && original !== thread.anchor && (original.file !== thread.anchor?.file || original.line !== thread.anchor?.line || original.head !== thread.anchor?.head))
@@ -418,7 +436,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             const card = element("article", undefined, "card batch");
             card.append(element("h3", `Address comments · ${job.state}`), element("p", `${job.items.filter(item => item.state !== "queued").length} of ${job.items.length} outcomes`, "meta"));
             if (job.error) card.append(element("p", job.error, "hint"));
-            const selected = chosenEdits.get(job.id) ?? new Set(job.items.filter(item => item.state === "edit" && !item.applied).map(item => item.id));
+            const selected = chosenEdits.get(job.id) ?? new Set(job.items.filter(editableProposal).map(item => item.id));
             const retry = [];
             for (const item of job.items) {
                 const row = element("section", undefined, "batch-item");
@@ -432,6 +450,27 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                     row.append(details);
                     if (job.state === "applied") row.append(element("p", item.applied ? "Applied locally" : "Not applied", "meta"));
                 }
+                if (item.ruleRequest) {
+                    const { id, previous } = item.ruleRequest;
+                    row.append(element("p", `${previous ? "Revise" : "Create"} ${id}`, "meta"));
+                    if (item.proposedRule) {
+                        if (job.state === "complete") row.append(labeledCheck("Include rule and all its document edits", selected.has(item.id), value => {
+                            if (value) selected.add(item.id); else selected.delete(item.id);
+                            chosenEdits.set(job.id, selected);
+                        }));
+                        const rule = element("details"); rule.open = true;
+                        rule.append(element("summary", `rules.md · ${item.rule.group}`),
+                            previous ? diff(previous, item.proposedRule) : element("pre", item.proposedRule));
+                        row.append(rule);
+                        for (const edit of item.edits) {
+                            const source = element("details");
+                            source.append(element("summary", edit.file), diff(edit.original, edit.replacement));
+                            row.append(source);
+                        }
+                        if (!item.edits.length) row.append(element("p", "No document changes proposed for this rule.", "hint"));
+                        if (job.state === "applied") row.append(element("p", item.appliedRule ? "Rule saved locally" : "Rule not applied", "meta"));
+                    }
+                }
                 if (item.localReply || item.publishedReply) row.append(element("p", item.publishedReply ? "Reply posted on PR" : "Reply saved locally", "meta"));
                 if (item.publishedReply?.url) row.append(link("View reply", item.publishedReply.url));
                 if (item.replyError || item.replyWrite && !item.publishedReply) row.append(element("p", item.replyError ?? "Reply outcome unknown; refresh GitHub.", "hint"));
@@ -439,15 +478,41 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 card.append(row);
             }
             if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(); }));
-            if (job.state === "complete" && job.items.some(item => item.state === "edit")) card.append(button("Apply selected edits locally...", async () => {
-                if (!selected.size) throw new Error("Select one or more compatible edit proposals.");
-                if (!await confirmAction("Apply selected edits locally?", `Apply ${selected.size} reviewed changes. Nothing is published or posted.`)) return;
-                await call("batch-apply", { id: job.id, items: [...selected], confirm: true }); await update(); await rebuild();
-            }));
+            if (job.state === "complete" && job.items.some(editableProposal)) {
+                const hasRules = job.items.some(item => item.state === "rule");
+                const apply = async sendRules => {
+                    if (!selected.size) throw new Error("Select one or more compatible proposals.");
+                    const items = [...selected];
+                    const rules = job.items.filter(item => item.state === "rule" && items.includes(item.id));
+                    if (sendRules && !rules.length) throw new Error("Select at least one rule to apply and reply with.");
+                    const pr = snapshot.pr, viewer = sendRules ? await call("review-viewer") : null;
+                    if (sendRules && (!viewer || pr?.state !== "open")) throw new Error("Refresh the linked PR before posting replies.");
+                    if (!await confirmAction(sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?",
+                        `Apply ${items.length} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. ` +
+                        (sendRules ? `Reply with the exact saved rules on PR #${pr.number} as ${viewer}. Replies without a GitHub thread stay local. No source changes are pushed.` :
+                            "Nothing is published or posted."))) return;
+                    await call("batch-apply", { id: job.id, items, confirm: true });
+                    await update(); await rebuild();
+                    if (!sendRules) return;
+                    const ready = await call("batch-ready", { id: job.id });
+                    if (ready.viewer !== viewer || rev(ready.pr) !== rev(pr)) throw new Error("Changes saved locally, but the PR or account changed. Review prepared replies before posting.");
+                    const entries = ready.entries.filter(item => item.rule && !item.reason && rules.some(rule => rule.id === item.id));
+                    if (entries.length !== rules.length) throw new Error("Changes saved locally. Some rule replies aren't ready; check Activity.");
+                    const result = await call("batch-reply", { id: job.id, entries, revision: rev(pr), viewer, confirm: true });
+                    await loadRemote();
+                    replyResult(result);
+                };
+                if (hasRules) card.append(button("Apply and reply with rules...", () => apply(true)));
+                card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => apply(false)));
+            }
             if (retry.length && !["queued", "running"].includes(job.state)) card.append(button("Retry unfinished items...", () => address(false, retry)));
             if (["complete", "applied", "cancelled"].includes(job.state)) card.append(button("Review prepared replies...", () => replyDialog(job.id)));
             return card;
         }));
+    }
+
+    function replyResult(result) {
+        notice(`${result.filter(item => item.state === "posted").length} posted · ${result.filter(item => item.state === "local").length} saved locally · ${result.filter(item => item.state === "failed").length} need attention`);
     }
 
     async function replyDialog(id) {
@@ -463,6 +528,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             check.type = "checkbox"; check.checked = true;
             const label = element("label", undefined, "choice"); label.append(check, document.createTextNode(item.thread ? "Post this reply to its original PR thread" : "Save this reply only in the local thread"));
             text.value = item.body; text.rows = 3; text.setAttribute("aria-label", "Prepared reply");
+            text.readOnly = item.rule;
             row.append(label, text); section.append(row); drafts.push({ id: item.id, check, text });
         }
         section.append(button("Approve selected replies", async () => {
@@ -470,7 +536,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             if (!entries.length) throw new Error("Choose replies to approve.");
             const result = await call("batch-reply", { id, entries, revision: rev(ready.pr), viewer: ready.viewer, confirm: true });
             section.remove(); await loadRemote();
-            notice(`${result.filter(item => item.state === "posted").length} posted · ${result.filter(item => item.state === "local").length} saved locally · ${result.filter(item => item.state === "failed").length} need attention`);
+            replyResult(result);
         }), button("Cancel", () => section.remove()));
         $("batches").after(section);
         section.querySelector("textarea,button")?.focus();
@@ -483,6 +549,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const nextSignature = JSON.stringify(next);
         snapshot = next;
         if (!force && nextSignature === signature) return;
+        $("rule-guidance").hidden = !snapshot.guidance && !snapshot.ruleError;
+        $("rule-guidance-text").textContent = snapshot.ruleError ?? snapshot.guidance ?? "";
         prInfo(); renderBatches(); if (render(force)) signature = nextSignature;
         const conversation = [...snapshot.conversation, ...snapshot.reviews];
         $("github-conversation").hidden = !conversation.length;
@@ -503,7 +571,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (!pr) throw new Error("Link an open PR before starting a review batch.");
         const count = all ? allThreads().filter(item => !item.resolved && item.state !== "submitting").length : keys.length;
         if (!await confirmAction(all ? "Address all open comments?" : "Address selected comments?",
-            `Ask Copilot once to address ${all ? "eligible threads for this specification (up to " + count + ")" : count + " selected threads"}. Results are proposals only. Resolved threads and general PR conversation are excluded.`)) return;
+            `Ask Copilot once to address ${all ? "eligible threads for this specification (up to " + count + ")" : count + " selected threads"}. Marked rules include a document-wide review. Results are proposals only. Resolved threads and general PR conversation are excluded.`)) return;
         await call("batch-start", { all, keys, revision: rev(pr) });
         checked.clear(); await update(true); tab("drafts");
         notice("Review batch queued. Keep reading or adding comments while Copilot works.");
