@@ -475,11 +475,15 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 try {
                     if (!thread.local && !await confirmAction(`${action} this PR thread?`, `${action} the thread on PR #${pr.number}.`)) return;
                     if (spec !== getSpec()) return;
-                    await call("thread-resolve", { key: thread.key, resolved, confirm: !thread.local, revision: pr && rev(pr) });
-                    if (spec !== getSpec()) return;
-                    collapsedThreads.set(`${spec}:${thread.key}`, { resolved, collapsed: resolved });
-                    if (listMode && $("thread-filter").value === (resolved ? "open" : "resolved")) $("thread-filter").value = "all";
-                    if (thread.local) await update(true); else await loadRemote(true);
+                    const updated = await call("thread-resolve", { key: thread.key, resolved, confirm: !thread.local, revision: pr && rev(pr) });
+                    if (spec !== getSpec() || !snapshot) return;
+                    ++request;
+                    const collection = thread.local ? "drafts" : "threads";
+                    snapshot = { ...snapshot, [collection]: snapshot[collection].map(item => item.id === thread.id ? { ...item, ...updated } : item) };
+                    signature = "";
+                    collapsedThreads.set(`${spec}:${thread.key}`, { resolved: updated.resolved, collapsed: updated.resolved });
+                    if (listMode && $("thread-filter").value === (updated.resolved ? "open" : "resolved")) $("thread-filter").value = "all";
+                    render(true);
                     document.getElementById(card.id)?.querySelector(".thread-toggle")?.focus({ preventScroll: true });
                 } finally { resolve.disabled = false; }
             });

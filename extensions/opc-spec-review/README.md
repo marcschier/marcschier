@@ -62,7 +62,8 @@ renderer when the publisher or map is unavailable.
    fix is held until the accepted source is verified at the linked PR head.
    Use **Resolve** or **Unresolve** next to **Reply** on the comment. Resolving
    collapses the thread; unresolving expands it. For linked GitHub threads,
-   these actions update the PR after confirmation and require GitHub permission.
+   these actions require GitHub permission. The canvas updates the affected
+   comment once GitHub confirms the change, without reloading the discussion.
    Unposted drafts resolve only in the canvas. A completed batch never resolves
    a thread.
 

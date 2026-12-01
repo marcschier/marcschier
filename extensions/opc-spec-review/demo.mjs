@@ -86,7 +86,15 @@ try {
     desk.github.viewer = async () => "demo-editor";
     desk.github.threads = async () => structuredClone(threads);
     desk.github.discussion = async () => ({ pr, threads: await desk.github.threads(), conversation: [], reviews: [] });
-    desk.github.resolution = async (thread, resolved) => { threads.find(item => item.id === thread.id).resolved = resolved; };
+    desk.github.resolutionTarget = async (_pr, id) => {
+        const thread = threads.find(item => item.id === id);
+        if (!thread) throw new Error("The thread is not on the linked PR.");
+        return { ...thread };
+    };
+    desk.github.resolution = async (thread, resolved) => {
+        threads.find(item => item.id === thread.id).resolved = resolved;
+        return { resolved, canResolve: !resolved, canUnresolve: resolved };
+    };
     desk.github.reply = async (_pr, thread, body) => {
         const reply = { id: Date.now(), author: "demo-editor", body };
         threads.find(item => item.id === thread.id).replies.push(reply);

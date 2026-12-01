@@ -532,13 +532,20 @@ export class ReviewDesk {
                 check(thread, "This local thread no longer exists.");
                 thread.resolved = input.resolved;
                 await this.ws.save();
-                return;
+                return { resolved: thread.resolved };
             }
             check(input.confirm === true, "Confirm updating this GitHub thread.");
             const pr = await this.assertRevision(record, input.revision);
-            const thread = (await this.github.threads(pr)).find(item => remoteKey(item) === input.key);
-            check(thread, "The thread is not on the linked PR.");
-            if (thread.resolved !== input.resolved) await this.github.resolution(thread, input.resolved);
+            check(input.key.startsWith("github:") && input.key.length > 7, "Choose a GitHub review thread.");
+            const { id, ...current } = await this.github.resolutionTarget(pr, input.key.slice(7));
+            const updated = current.resolved === input.resolved ? current : await this.github.resolution({ id, ...current }, input.resolved);
+            // A refresh started before confirmation can still contain the old resolution.
+            this.refreshGeneration.set(input.spec, (this.refreshGeneration.get(input.spec) ?? 0) + 1);
+            const cached = this.remote.get(input.spec);
+            if (cached?.pr?.id === pr.id) {
+                this.remote.set(input.spec, { ...cached, threads: cached.threads.map(thread => thread.id === id ? { ...thread, ...updated } : thread) });
+            }
+            return updated;
         });
     }
 

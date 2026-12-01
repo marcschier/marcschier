@@ -567,9 +567,52 @@ test("one batch freezes multiple threads and retries only a rejected reply; reso
     assert.deepEqual(calls.map(call => call.endpoint), ["repos/owner/repo/pulls/9/comments/31/replies", "repos/owner/repo/pulls/9/comments/32/replies"]);
     assert.equal(await workspace.source(file), content);
     assert.equal(threads[0].resolved, false);
-    desk.github.resolution = async (thread, resolved) => { threads.find(item => item.id === thread.id).resolved = resolved; };
+    desk.github.resolutionTarget = async (_pr, id) => ({ ...threads.find(item => item.id === id) });
+    desk.github.resolution = async (thread, resolved) => {
+        threads.find(item => item.id === thread.id).resolved = resolved;
+        return { resolved, canResolve: !resolved, canUnresolve: resolved };
+    };
     await desk.resolve({ spec: "Demo", key: "github:T31", resolved: true, confirm: true, revision: revision(pr) });
     assert.equal((await desk.refresh("Demo")).threads[0].resolved, true);
+});
+
+test("targeted resolution checks ownership and ignores a pre-mutation refresh", async t => {
+    const { desk, pr, workspace, threads } = await reviewFixture(t);
+    const spec = "Demo", id = "target";
+    threads.push({ id, body: "Review comment", replies: [], resolved: false, canResolve: true });
+    await desk.link(spec);
+    await desk.refresh(spec);
+    const release = Promise.withResolvers(), reading = Promise.withResolvers();
+    const discussion = desk.github.discussion;
+    desk.github.discussion = async link => {
+        const old = await discussion(link);
+        reading.resolve();
+        await release.promise;
+        return old;
+    };
+    const states = [], parent = { id: "another-pr" };
+    workspace.api = async (endpoint, { query, variables }) => {
+        assert.equal(endpoint, "graphql");
+        assert.equal(variables.id, id);
+        if (query.startsWith("query")) return { data: { node: { id, pullRequest: parent,
+            isResolved: false, viewerCanResolve: true, comments: { nodes: [{}] } } } };
+        assert.match(query, /resolveReviewThread/);
+        states.push(true);
+        return { data: { resolveReviewThread: { thread: { id, isResolved: true, viewerCanResolve: false, viewerCanUnresolve: true } } } };
+    };
+    const resolve = () => desk.resolve({ spec, key: `github:${id}`, resolved: true, confirm: true, revision: revision(pr) });
+    await assert.rejects(resolve(), /not on the linked PR/);
+    assert.deepEqual(states, []);
+
+    parent.id = pr.id;
+    const refreshing = desk.refresh(spec);
+    await reading.promise;
+    try {
+        assert.deepEqual(await resolve(), { resolved: true, canResolve: false, canUnresolve: true });
+    } finally { release.resolve(); }
+    await refreshing;
+    assert.equal(desk.snapshot(spec).threads[0].resolved, true);
+    assert.deepEqual(states, [true]);
 });
 
 test("batch edits reject overlaps and defer replies claiming a fix until the linked PR contains it", async t => {

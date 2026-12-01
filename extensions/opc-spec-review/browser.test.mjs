@@ -440,18 +440,25 @@ test("rendered comments, reader position, and question-to-edit flow work through
         const remote = { id: "visible", rootId: 7, body: "A linked review comment.", replies: [], author: "Reviewer",
             resolved: false, canResolve: true, canUnresolve: true };
         const readOnly = { ...remote, id: "read-only", rootId: 8, canResolve: false, canUnresolve: false };
-        const writes = [];
+        const writes = [], lookups = [];
+        let allThreadReads = 0;
         let refuse = true;
         desk.github.pull = async () => ({ ...pr });
-        desk.github.threads = async () => structuredClone([remote, readOnly]);
+        desk.github.threads = async () => { allThreadReads++; return structuredClone([remote, readOnly]); };
         desk.github.discussion = async link => ({ pr: link, threads: await desk.github.threads(), conversation: [], reviews: [] });
         workspace.api = async (endpoint, { query, variables }) => {
             assert.equal(endpoint, "graphql");
-            const verb = query.match(/\b(resolveReviewThread|unresolveReviewThread)\(/)[1];
+            const verb = query.match(/\b(resolveReviewThread|unresolveReviewThread)\(/)?.[1];
+            const threadState = () => ({ id: remote.id, isResolved: remote.resolved, viewerCanResolve: !remote.resolved, viewerCanUnresolve: remote.resolved });
+            if (!verb) {
+                assert.match(query, /on PullRequestReviewThread/);
+                lookups.push(variables.id);
+                return { data: { node: { ...threadState(), pullRequest: { id: pr.id }, comments: { nodes: [{ pullRequestReview: { state: "COMMENTED" } }] } } } };
+            }
             writes.push([verb, variables.id]);
             if (refuse) return { errors: [{ message: "Resolution denied in fixture." }] };
             remote.resolved = verb === "resolveReviewThread";
-            return { data: { [verb]: { thread: { id: remote.id, isResolved: remote.resolved } } } };
+            return { data: { [verb]: { thread: threadState() } } };
         };
         await desk.link(spec); await desk.refresh(spec);
         await evaluate("document.getElementById('list-view').click()");
@@ -469,13 +476,31 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.equal(await collapsed(key), false);
         assert.equal(remote.resolved, false);
         refuse = false;
-        await threadAction(key, "Resolve"); await confirm(true);
-        await until(() => collapsed(key));
-        assert.equal(remote.resolved, true);
-        await threadAction(key, "Unresolve"); await confirm(true);
-        await until(async () => await collapsed(key) === false);
-        assert.equal(remote.resolved, false);
-        assert.deepEqual(writes, [["resolveReviewThread", "visible"], ["resolveReviewThread", "visible"], ["unresolveReviewThread", "visible"]]);
+        const discussion = desk.github.discussion;
+        const hold = Promise.withResolvers();
+        let fullRefreshes = 0;
+        desk.github.discussion = async link => {
+            fullRefreshes++;
+            await hold.promise;
+            return discussion(link);
+        };
+        try {
+            const started = performance.now();
+            await threadAction(key, "Resolve"); await confirm(true);
+            await until(() => collapsed(key), 1500);
+            t.diagnostic(`Resolve click to collapse with mocked GitHub: ${Math.round(performance.now() - started)} ms`);
+            assert.equal(remote.resolved, true);
+            await threadAction(key, "Unresolve"); await confirm(true);
+            await until(async () => await collapsed(key) === false, 1500);
+            assert.equal(remote.resolved, false);
+            assert.deepEqual(writes, [["resolveReviewThread", "visible"], ["resolveReviewThread", "visible"], ["unresolveReviewThread", "visible"]]);
+            assert.deepEqual(lookups, ["visible", "visible", "visible"]);
+            assert.equal(fullRefreshes, 0, "Resolving one thread must not fetch the complete PR discussion");
+            assert.equal(allThreadReads, 1, "Only the initial review refresh may list every thread");
+        } finally {
+            desk.github.discussion = discussion;
+            hold.resolve();
+        }
     });
     await t.test("draft save confirms while a large review poll is still pending", async () => {
         const spec = "Demo", desk = workspace.review, preview = workspace.previews.get(spec);
