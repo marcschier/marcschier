@@ -630,6 +630,60 @@ const sampleRule = {
     change: "Name the type of obligation explicitly.", before: "It follows the requirement.", after: "It follows the safety requirement.",
 };
 
+for (const replacement of ["safety requirement", "obligation"]) test(`remaining rules reuse an identical shared edit: ${replacement}`, async t => {
+    const { workspace, make, file, content, refreshPreview, root } = await fixture(t);
+    const desk = workspace.review, spec = "Demo";
+    const drafts = [];
+    for (const quote of ["Scope", "bold", "line."]) {
+        const draft = await desk.saveDraft(await make(quote));
+        await desk.markRule({ spec, key: `local:${draft.id}`, marked: true });
+        drafts.push(draft);
+    }
+    await desk.saveDraft(await make("Another"));
+    const { id } = await desk.startBatch({ spec, all: true }, "panel");
+    const job = await desk.readBatch(id);
+    const report = (itemId, outcome, fields) => desk.reportBatch({ batchId: id, attempt: job.attempt, itemId, outcome, body: "Reviewed.", ...fields });
+    const shared = { file, before: "requirement", after: replacement };
+    const distinct = [{ file, before: "Scope", after: "Applicability" }, { file, before: "bold", after: "important" },
+        { file, before: "line.", after: "sentence." }];
+    const items = drafts.map(draft => job.items.find(item => item.key === `local:${draft.id}`).itemId);
+    for (const [i, itemId] of items.entries()) await report(itemId, "rule", { rule: { ...sampleRule, title: `Rule ${i + 1}` }, edits: [shared, distinct[i]] });
+    const ordinary = job.items.find(item => item.quote === "Another").itemId;
+    await report(ordinary, "edit", { replacement: "A second" });
+    await desk.applyBatch({ id, items: [ordinary], confirm: true });
+    const applyRule = itemId => desk.applyBatch({ id, items: [itemId], confirm: true, confirmExpanded: itemId });
+    await applyRule(items[0]);
+    await refreshPreview();
+    assert.deepEqual(desk.snapshot(spec).batches[0].items.slice(1, 3).map(item => item.stale), [false, false]);
+    await applyRule(items[1]);
+    await applyRule(items[2]);
+    assert.equal(await workspace.source(file), content.replace("Another", "A second").replace("Scope", "Applicability")
+        .replace("bold", "important").replace("requirement", replacement).replace("line.", "sentence."));
+    assert.deepEqual([...(await readRules(root)).rules.keys()], ["RULE-001", "RULE-002", "RULE-003"]);
+});
+
+for (const [accepted, conflicting] of [["obligation", "condition"], ["safety requirement", "security requirement"]])
+test(`a conflicting rule edit still becomes stale after a partial apply: ${accepted}`, async t => {
+    const { workspace, make, file, content, refreshPreview, root } = await fixture(t);
+    const desk = workspace.review, spec = "Demo";
+    for (const quote of ["Scope", "bold"]) {
+        const draft = await desk.saveDraft(await make(quote));
+        await desk.markRule({ spec, key: `local:${draft.id}`, marked: true });
+    }
+    const { id } = await desk.startBatch({ spec, all: true }, "panel");
+    const job = await desk.readBatch(id);
+    for (const [i, item] of job.items.entries()) await desk.reportBatch({ batchId: id, attempt: job.attempt, itemId: item.itemId,
+        outcome: "rule", body: "Reviewed.", rule: sampleRule, edits: [{ file, before: "requirement", after: i ? conflicting : accepted }] });
+    const [first, second] = job.items;
+    const apply = ({ itemId }) => desk.applyBatch({ id, items: [itemId], confirm: true, confirmExpanded: itemId });
+    await apply(first);
+    await refreshPreview();
+    assert.equal(desk.snapshot(spec).batches[0].items[1].stale, true);
+    await assert.rejects(apply(second), /overlaps an applied edit/);
+    assert.equal(await workspace.source(file), content.replace("requirement", accepted));
+    assert.deepEqual([...(await readRules(root)).rules.keys()], ["RULE-001"]);
+});
+
 test("an unlinked rule with out-of-context edits waits for ordinary edits without calling GitHub", async t => {
     const { workspace, root, make, file, content } = await fixture(t);
     workspace.api = async () => assert.fail("Unlinked batches must not call GitHub");

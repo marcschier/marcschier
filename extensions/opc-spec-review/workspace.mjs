@@ -44,7 +44,7 @@ export function editSpan(before, { start, end, replacement }) {
     suffix = Math.min(suffix, shared - prefix);
     return { start: start + prefix, end: end - suffix, replacement: replacement.slice(prefix, replacement.length - suffix) };
 }
-export function shiftRange(range, spans, after) {
+function shiftRange(range, spans, { after, lineAt }) {
     let delta = 0;
     for (const { start, end, replacement } of spans) {
         if (start === end && !replacement.length) continue;
@@ -53,8 +53,7 @@ export function shiftRange(range, spans, after) {
     }
     const start = range.start + delta, end = range.end + delta;
     if (after.slice(start, end) !== range.original) return null;
-    return { ...range, start, end, line: after.slice(0, start).split("\n").length,
-        endLine: after.slice(0, Math.max(start, end - 1)).split("\n").length };
+    return { ...range, start, end, line: lineAt(start), endLine: lineAt(Math.max(start, end - 1)) };
 }
 export function addedLines(patch = "") {
     const result = new Set();
@@ -80,6 +79,8 @@ export async function atomic(file, text) {
 }
 
 export class ReviewWorkspace {
+    #projectionInputs = new WeakMap();
+
     constructor(root, branch, send, specs, stateFile, state, disk = null) {
         Object.assign(this, { root, branch, send, specs, stateFile, state });
         this.disk = disk;
@@ -246,7 +247,7 @@ export class ReviewWorkspace {
             }
         }
     }
-    projectRange(range, { fingerprint, sourceHash } = {}) {
+    projectRange(range, { fingerprint, sourceHash, reuseWrites } = {}) {
         if ((sourceHash === undefined || sourceHash === range.sourceHash) &&
             (fingerprint === undefined || fingerprint === range.fingerprint)) return range;
         let current = range;
@@ -259,9 +260,29 @@ export class ReviewWorkspace {
             if (fingerprint !== undefined && current.fingerprint !== fingerprint && !match) continue;
             if (change.file === range.file) {
                 if (current.sourceHash !== change.beforeHash || current.start === undefined) continue;
-                const after = change.spans.toReversed().reduce((text, edit) =>
-                    text.slice(0, edit.start) + edit.replacement + text.slice(edit.end), change.before);
-                current = shiftRange(current, change.spans, after);
+                // A rule may share a source edit with an earlier proposal in the same batch.
+                // Match the recorded write, not replacement text found somewhere in the file.
+                let shared;
+                let offset = 0;
+                if (!current.reused && reuseWrites?.includes(change.id) &&
+                    change.before.slice(current.start, current.end) === current.original) {
+                    const wanted = editSpan(change.before, current);
+                    let competingInsertion = false;
+                    for (const span of change.spans) {
+                        if (span.start === wanted.start && span.end === wanted.end && span.replacement === wanted.replacement) {
+                            const start = span.start + offset;
+                            shared = { ...current, start, end: start + span.replacement.length, original: span.replacement, reused: true };
+                            break;
+                        }
+                        if (span.start === wanted.start && span.end === wanted.start && wanted.end === wanted.start && span.replacement)
+                            competingInsertion = true;
+                        offset += span.replacement.length - (span.end - span.start);
+                    }
+                    if (!shared && competingInsertion) return null;
+                }
+                if (current.reused && current.start === current.end && change.spans.some(span =>
+                    span.start <= current.start && current.start <= span.end && (span.start !== span.end || span.replacement))) return null;
+                current = shared ?? shiftRange(current, change.spans, this.#projectionInput(change));
                 if (!current) return null;
                 current.sourceHash = change.afterHash;
             } else if (!match) continue;
@@ -270,6 +291,27 @@ export class ReviewWorkspace {
                 (fingerprint === undefined || current.fingerprint === fingerprint)) return current;
         }
         return undefined;
+    }
+    #projectionInput(change) {
+        let input = this.#projectionInputs.get(change);
+        if (input) return input;
+        const after = change.spans.toReversed().reduce((text, edit) =>
+            text.slice(0, edit.start) + edit.replacement + text.slice(edit.end), change.before);
+        const newlines = [];
+        for (let offset = after.indexOf("\n"); offset !== -1; offset = after.indexOf("\n", offset + 1)) newlines.push(offset);
+        const lineAt = offset => {
+            let lo = 0, hi = newlines.length;
+            while (lo < hi) {
+                const mid = Math.floor((lo + hi) / 2);
+                if (newlines[mid] < offset) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo + 1;
+        };
+        // Accepted writes are immutable; undo removes the record rather than changing it.
+        input = { after, lineAt };
+        this.#projectionInputs.set(change, input);
+        return input;
     }
     matchesReviewedFile(file, beforeHash, currentHash) {
         let hash = beforeHash;

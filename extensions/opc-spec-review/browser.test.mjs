@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { ReviewWorkspace } from "./workspace.mjs";
+import { ReviewWorkspace, digest } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -475,6 +476,79 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await until(async () => await collapsed(key) === false);
         assert.equal(remote.resolved, false);
         assert.deepEqual(writes, [["resolveReviewThread", "visible"], ["resolveReviewThread", "visible"], ["unresolveReviewThread", "visible"]]);
+    });
+    await t.test("draft save confirms while a large review poll is still pending", async () => {
+        const spec = "Demo", desk = workspace.review, preview = workspace.previews.get(spec);
+        const file = "source/Demo/history.md", oldFingerprint = "synthetic-preview-0";
+        const original = "Historical clause";
+        let before = "Historical paragraph.\n".repeat(24000) + original;
+        const start = before.length - original.length;
+        const anchor = { spec, file, element: "", fingerprint: oldFingerprint, sourceHash: digest(before), quote: original,
+            start, end: start + original.length, original };
+        for (let i = 0; i < 30; i++) {
+            const id = `history-${i}`, after = `\n${before}`;
+            workspace.state.accepted.push({ id, file, before, beforeHash: digest(before), afterHash: digest(after),
+                spans: [{ start: 0, end: 0, replacement: "\n" }],
+                fingerprints: [[spec, `synthetic-preview-${i}`, i === 29 ? preview.fingerprint : `synthetic-preview-${i + 1}`]] });
+            workspace.state.requests.push({ id, kind: "edit", status: "accepted", spec, file });
+            before = after;
+        }
+        preview.files[file] = digest(before);
+        const record = desk.record(spec);
+        for (let i = 0; record.drafts.length < 161; i++) {
+            const draftAnchor = { ...anchor };
+            record.drafts.push({ id: `history-draft-${i}`, state: "draft", body: `Historical comment ${i}`, replies: [],
+                anchor: draftAnchor, originalAnchor: draftAnchor });
+        }
+        for (let i = 0; record.batches.length < 24; i++) {
+            const target = { key: `local:history-draft-${i}`, body: `Historical outcome ${i}`, source: { ...anchor } };
+            record.batches.push({ id: `history-batch-${i}`, state: "complete", revision: null, items: [
+                { id: `history-item-${i}`, state: "edit", body: "Proposed wording", replacement: "Updated clause", target },
+            ] });
+        }
+
+        const snapshot = desk.ruleSnapshot.bind(desk);
+        const firstStart = performance.now();
+        assert.equal((await snapshot(spec)).drafts.at(-1).anchor.start, start + 30);
+        const cold = performance.now() - firstStart;
+        const repeatStart = performance.now();
+        const heldSnapshot = await snapshot(spec);
+        assert.equal(heldSnapshot.drafts.at(-1).anchor.start, start + 30);
+        const repeat = performance.now() - repeatStart;
+        t.diagnostic(`Large review ruleSnapshot: cold ${Math.round(cold)} ms; repeat ${Math.round(repeat)} ms`);
+
+        const release = Promise.withResolvers();
+        let pending = 0, peak = 0;
+        desk.ruleSnapshot = async () => {
+            peak = Math.max(peak, ++pending);
+            try { await release.promise; return heldSnapshot; }
+            finally { pending--; }
+        };
+        try {
+            await until(() => pending === 1);
+            await evaluate(`(() => {
+                const doc = ${doc}, text = doc.querySelector('#sec_10 p').firstChild;
+                const range = doc.createRange(); range.setStart(text, 0); range.setEnd(text, 10);
+                const s = ${win}.getSelection(); s.removeAllRanges(); s.addRange(range);
+                doc.dispatchEvent(new Event('selectionchange'));
+                document.getElementById('selection-comment').click();
+                document.getElementById('comment-body').value = 'Save without waiting for review';
+            })()`);
+            const clicked = performance.now();
+            await evaluate("document.getElementById('save-comment').click()");
+            await until(() => evaluate("document.getElementById('notice').textContent === 'Comment saved locally.'"), 1500);
+            t.diagnostic(`Save Draft click to confirmation with an active poll: ${Math.round(performance.now() - clicked)} ms`);
+            assert.equal(pending, 1, "The review response must still be held when Save confirms");
+            assert((JSON.parse(await readFile(workspace.stateFile, "utf8"))).reviews[spec].drafts.some(draft => draft.body === "Save without waiting for review"));
+            await sleep(1900);
+            assert.equal(peak, 1, "Background polls and the post-save refresh must not stack up");
+        } finally {
+            desk.ruleSnapshot = snapshot;
+            release.resolve();
+            await until(() => pending === 0);
+        }
+        assert(repeat < 350, `Repeated large review snapshot took ${Math.round(repeat)} ms`);
+        await until(() => evaluate("document.getElementById('comments').textContent.includes('Save without waiting for review')"));
     });
     assert.deepEqual(exceptions, []);
 });

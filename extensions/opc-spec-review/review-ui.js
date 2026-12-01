@@ -747,7 +747,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("save-comment").disabled = true;
         try {
             const result = await call("thread-create", { ...composerAnchor, body: $("comment-body").value });
-            closeComposer(); active = `local:${result.id}`; await update(true);
+            closeComposer(); active = `local:${result.id}`;
             if (result.suggest) {
                 $("pr-panel").hidden = false;
                 $("pr-tools").setAttribute("aria-expanded", "true");

@@ -26,7 +26,8 @@ renderer when the publisher or map is unavailable.
 1. **Read and comment.** Right-click selected text in the rendered page and choose
    **New comment**, or press Ctrl+Alt+M. You can also focus a section or place
    the caret in it. Ctrl+Enter saves the draft locally; Escape returns to the
-   document. Switch between **In context** for margin notes and **All threads**
+   document. The canvas confirms the save when it reaches disk and refreshes the
+   comment list separately. Switch between **In context** for margin notes and **All threads**
    to see resolved or unplaced threads. Anchored comments follow document order;
    unplaced threads and batch controls come after them. Use the chevron to
    collapse a comment to a one-line summary or expand it again. Click the comment body or choose
@@ -85,6 +86,9 @@ repository's root `rules.md`. Each rule states the issue, what to change, and
 before and after examples. The batch also reviews the entire current
 specification and proposes any matching changes in its authored Markdown.
 Review the rule and its document changes together on the originating comment.
+When rules in the same batch share an identical source edit, the canvas applies
+that edit once. A later rule can still apply its other changes if they do not
+conflict.
 In a linked review, **Apply and reply with rules** saves both locally and sends the saved rule to
 its original thread, with one approval. It does not publish source changes
 or resolve the thread. If the thread isn't on GitHub yet, its reply stays local.

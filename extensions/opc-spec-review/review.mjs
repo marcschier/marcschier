@@ -337,15 +337,15 @@ export class ReviewDesk {
         return thread.pin && sourceHash ? this.ws.projectRange(thread.pin, { sourceHash }) : null;
     }
 
-    projectedSource(source, preview) {
+    projectedSource(source, preview, reuseWrites) {
         if (!source || !preview) return null;
         const sourceHash = preview.files?.[source.file];
         if (preview.files && !sourceHash) return null;
-        return this.ws.projectRange(source, { fingerprint: preview.fingerprint, sourceHash });
+        return this.ws.projectRange(source, { fingerprint: preview.fingerprint, sourceHash, reuseWrites });
     }
 
-    projectedDocumentEdit(edit, preview) {
-        return this.projectedSource(edit, preview.files[edit.file] ? preview : { fingerprint: preview.fingerprint });
+    projectedDocumentEdit(edit, preview, reuseWrites) {
+        return this.projectedSource(edit, preview.files[edit.file] ? preview : { fingerprint: preview.fingerprint }, reuseWrites);
     }
 
     async refresh(spec) {
@@ -409,7 +409,7 @@ export class ReviewDesk {
             stale: !!preview && pendingProposal(item) && (item.state === "edit" && !this.projectedSource(target.source, preview) ||
                 item.state === "expanded" && !item.edits.every(edit => this.projectedDocumentEdit(edit, preview)) ||
                 item.state === "rule" && (!this.ws.projectRange({ spec, fingerprint: document?.fingerprint }, { fingerprint: preview.fingerprint }) ||
-                    !item.edits.every(edit => this.projectedDocumentEdit({ ...edit, spec, fingerprint: document.fingerprint }, preview)))),
+                    !item.edits.every(edit => this.projectedDocumentEdit({ ...edit, spec, fingerprint: document.fingerprint }, preview, batch.writes)))),
             ruleRequest: target.rule && { id: target.rule.id, previous: target.rule.previous },
             proposedRule: item.rule && ruleText(target.rule.id, item.rule),
         })) }));
@@ -790,15 +790,19 @@ For other items report edit (one replacement limited to the original range), rep
                 }
                 return groups.get(file);
             };
-            const project = async source => {
+            const project = async (source, reuseWrites) => {
                 const group = await groupFor(source.file);
-                return this.projectedSource(source, { fingerprint, files: { [source.file]: group.sourceHash } });
+                return this.projectedSource(source, { fingerprint, files: { [source.file]: group.sourceHash } }, reuseWrites);
             };
+            const projectRuleEdit = edit => project({ ...edit, spec: job.spec, fingerprint: job.document.fingerprint }, job.writes);
             const reviewedDocument = () => this.ws.projectRange({ spec: job.spec, fingerprint: job.document?.fingerprint }, { fingerprint });
             if (edits.some(expandedProposal)) {
                 check(edits.length === 1 && input.confirmExpanded === edits[0].id, "Approve one larger change by itself.");
                 for (const pending of job.items.filter(item => pendingProposal(item) && !expandedProposal(item))) {
-                    if (pending.rule ? reviewedDocument() : await project(pending.target.source)) {
+                    const applicable = pending.rule
+                        ? reviewedDocument() && (await Promise.all(pending.edits.map(projectRuleEdit))).every(Boolean)
+                        : await project(pending.target.source);
+                    if (applicable) {
                         throw new Error("Apply the remaining ordinary proposals before applying a larger change.");
                     }
                 }
@@ -822,9 +826,9 @@ For other items report edit (one replacement limited to the original range), rep
                     check(current.request === item.target.rule.request && !current.error, "The rule request changed. Address the current thread in a new batch.");
                     for (const request of item.target.rule.consume) rulesAfter = writeRule(rulesAfter, item.target.rule.id, item.rule, item.target.rule.thread, request);
                     for (const edit of item.edits) {
-                        const source = await project({ ...edit, spec: job.spec, fingerprint: job.document.fingerprint });
+                        const source = await projectRuleEdit(edit);
                         check(source, "A rule edit overlaps an applied edit. Rebuild and address the current content.");
-                        groups.get(edit.file).items.push(source);
+                        if (!source.reused) groups.get(edit.file).items.push(source);
                     }
                 } else {
                     const proposals = item.state === "expanded" ? item.edits : [{ ...item.target.source, replacement: item.replacement }];

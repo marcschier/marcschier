@@ -393,7 +393,16 @@ run(async () => {
     currentSpec = new URLSearchParams(location.search).get("spec") ?? state.specs[0].name;
     for (const spec of state.specs) $("spec").add(new Option(`${spec.number} - ${spec.name}`, spec.name));
     $("spec").value = currentSpec;
-    setInterval(() => { if (!busy && !document.hidden) Promise.all([refresh(), review.update()]).catch(error => notice(error.message, true)); }, 1800);
+    let polling = false;
+    setInterval(async () => {
+        if (busy || polling || document.hidden) return;
+        polling = true;
+        try {
+            const results = await Promise.allSettled([refresh(), review.update()]);
+            const error = results.find(result => result.status === "rejected");
+            if (error) notice(error.reason.message, true);
+        } finally { polling = false; }
+    }, 1800);
     await review.update();
     try { await build(); } finally { await review.loadRemote(); }
 })();
