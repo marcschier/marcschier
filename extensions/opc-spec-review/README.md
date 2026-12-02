@@ -51,6 +51,12 @@ renderer when the publisher or map is unavailable.
    or select compatible edits to apply together. Changes beyond the comment's
    context, such as section edits or reordering, remain pending while ordinary
    changes are available. Review and approve each larger proposal separately.
+   When a publication edit also needs a companion change, such as fixing an
+   implementer guide link, the approval lists every path, reason for each
+   related file, and diff. Related files must be tracked authored Markdown
+   under `source/`, `docs/`, or at the repository root, not generated output,
+   editorial guidance, or another specification. If a related file changes
+   after staging, request a new proposal.
    Verified, non-overlapping anchors and proposals shift when the canvas applies an edit. If the selected
    passage changed, re-anchor the local comment before asking again. GitHub's
    original thread position stays unchanged. Neither asking
@@ -74,6 +80,33 @@ These conversations are never staged for GitHub. Standalone manual drafts and
 repository operations remain in **Activity**. **Undo last edit** protects
 intervening edits. **More tools** contains preview rebuild, diagnostics, help,
 and opening another repo or PR in its own session.
+
+## Review tracked changes
+
+The comment pane remembers its view, filter, and sort order for each
+specification. Choose document order, newest first, or oldest first.
+
+Open **Tracked changes** to review pending edits from comments, rewrite
+requests, or a review agent. Mapped wording changes show deletions struck
+through and additions highlighted in the rendered document. Use **Previous**
+and **Next**, or right-click an inline change, to accept or reject it. When a
+change cannot be shown safely inline (for example a heading, table, or linked
+file), the canvas shows the source diff and asks before applying the group.
+Accept writes locally; reject leaves the source untouched. Overlapping or
+stale changes must be proposed again against current content.
+
+**Apply all changes** reviews the pending suggestions for the current
+specification in one confirmation. It applies individual changes before complex
+groups, skips conflicts while continuing with independent changes, and resolves
+only comments whose proposed changes applied. Linked GitHub resolutions are
+included in the confirmation; reply-only comments remain open. No source is
+published and no replies are posted.
+
+An agent can use `change_review_context` to get the current fingerprint and
+authored paths, then `stage_change` with that fingerprint, an explanation, and
+exact, uniquely matching `before` text with its `after` replacement. Stage each
+independent edit separately, and submit dependent edits together in one call.
+The agent stages suggestions only; it cannot approve or publish them through the canvas.
 
 ## Turn a comment thread into a rule
 

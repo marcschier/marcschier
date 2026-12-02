@@ -7,6 +7,7 @@ let workspace;
 let session;
 const object = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
 const string = { type: "string", minLength: 1 };
+const documentEdit = object({ file: string, before: string, after: { type: "string" }, relatedReason: string }, ["file", "before", "after"]);
 const actions = [
     ["status", "Read current specification, draft requests, preview and runtime status.", object({}), () => workspace.status()],
     ["rebuild", "Rebuild the actual publisher HTML and source maps from local files.", object({ spec: string }, ["spec"]), async input => {
@@ -16,12 +17,16 @@ const actions = [
     ["read_request", "Read the selection, edit instruction, source range, and repository editorial rules.", object({ requestId: string }, ["requestId"]), input => workspace.readRequestWithRules(input.requestId)],
     ["propose_edit", "Return replacement Markdown for the complete original range in read_request. This only stages a proposal; the user accepts it.", object({ requestId: string, replacement: { type: "string" }, explanation: string }, ["requestId", "replacement", "explanation"]), input => workspace.propose(input)],
     ["report_request", "Answer a selection question, report a failed rewrite, or report a requested GitHub operation's result.", object({ requestId: string, message: string, failed: { type: "boolean" } }, ["requestId", "message"]), input => workspace.report(input)],
+    ["change_review_context", "Read the current publication fingerprint, authored file paths and editorial rules before staging tracked suggestions.", object({ spec: string }, ["spec"]), input => workspace.review.changeContext(input.spec)],
+    ["stage_change", "Stage one tracked suggestion without creating a comment or editing source. Group dependent edits only; the user decides each suggestion in the canvas. For related authored files, supply relatedReason.", object({
+        spec: string, fingerprint: string, explanation: string, edits: { type: "array", minItems: 1, maxItems: 250, items: documentEdit },
+    }, ["spec", "fingerprint", "explanation", "edits"]), input => workspace.review.stageChange(input)],
     ["read_batch", "Read the frozen targets of an editor-started comment batch.", object({ batchId: string }, ["batchId"]), input => workspace.review.readBatch(input.batchId)],
     ["report_batch", "Stage one item outcome; never apply changes or post a reply.", object({
         batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "expanded", "reply", "blocked", "rule"] },
         body: string, replacement: { type: "string" },
         rule: object({ group: string, title: string, issue: string, change: string, before: string, after: string }, ["group", "title", "issue", "change", "before", "after"]),
-        edits: { type: "array", maxItems: 250, items: object({ file: string, before: string, after: { type: "string" } }, ["file", "before", "after"]) },
+        edits: { type: "array", maxItems: 250, items: documentEdit },
     }, ["batchId", "attempt", "itemId", "outcome", "body"]), input => workspace.review.reportBatch(input)],
 ];
 

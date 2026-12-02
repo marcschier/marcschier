@@ -1,0 +1,240 @@
+function plainWording(text) {
+    return !/[\r\n<>\\`*_~|{}\[\]&]/.test(text) && !/^\s*(?:[-+#]|\d+[.)])\s/.test(text);
+}
+
+function changedText(before, after) {
+    let start = 0, end = 0;
+    const shared = Math.min(before.length, after.length);
+    while (start < shared && before[start] === after[start]) start++;
+    while (start + end < shared && before.at(-1 - end) === after.at(-1 - end)) end++;
+    return { start, before: before.slice(start, before.length - end), after: after.slice(start, after.length - end) };
+}
+
+export function trackedUI({ $, api, run, element, button, notice, frame, diff, confirmAction, rebuild, refresh, ready, getSpec }) {
+    let changes = [], overlay = new Map(), marks = new Map(), current, visible = false, menuChange, busy = false;
+    let signature = "", fingerprint;
+
+    function clearMarks() {
+        for (const [node, { wrapper, text }] of overlay) {
+            if (wrapper.isConnected) wrapper.replaceWith(node);
+            if (node.data !== text) node.data = text;
+        }
+        overlay = new Map();
+        marks = new Map();
+    }
+
+    function locate(doc, item) {
+        const edit = item.edits[0];
+        const block = doc.getElementById(item.anchor);
+        if (!block || !edit || !plainWording(edit.original) || !plainWording(edit.replacement)) return null;
+        const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+        let found;
+        for (let node; (node = walker.nextNode());) {
+            if (node.parentElement.closest(".src,nav,script,style")) continue;
+            const start = node.data.indexOf(edit.original);
+            if (start < 0) continue;
+            if (found || start !== node.data.lastIndexOf(edit.original)) return null;
+            found = { node, start };
+        }
+        if (!found || found.node.parentElement.closest("h1,h2,h3,h4,h5,h6,a,table,figure,pre,code,svg,math")) return null;
+        const change = changedText(edit.original, edit.replacement);
+        return { id: item.id, node: found.node, start: found.start + change.start,
+            end: found.start + change.start + change.before.length, before: change.before, after: change.after };
+    }
+
+    function paint() {
+        clearMarks();
+        const doc = frame.contentDocument;
+        if (!visible || !ready(fingerprint) || !doc?.body) return;
+        const groups = new Map();
+        for (const item of changes) {
+            if (!item.anchor || item.stale || item.error) continue;
+            const range = locate(doc, item);
+            if (!range) continue;
+            if (!groups.has(range.node)) groups.set(range.node, []);
+            groups.get(range.node).push(range);
+        }
+        for (const [node, ranges] of groups) {
+            ranges.sort((a, b) => a.start - b.start);
+            const text = node.data, wrapper = doc.createElement("span");
+            let cursor = 0;
+            for (const [index, edit] of ranges.entries()) {
+                const next = ranges[index + 1], prior = ranges[index - 1];
+                if (prior && (prior.end > edit.start || prior.start === edit.start) ||
+                    next && (edit.end > next.start || edit.start === next.start)) continue;
+                wrapper.append(text.slice(cursor, edit.start));
+                const mark = doc.createElement("span");
+                mark.className = "tracked-mark";
+                mark.dataset.changeId = edit.id;
+                mark.tabIndex = 0;
+                for (const [tag, value] of [["del", edit.before], ["ins", edit.after]]) if (value) {
+                    const part = doc.createElement(tag);
+                    part.textContent = value;
+                    mark.append(part);
+                }
+                wrapper.append(mark);
+                marks.set(edit.id, mark);
+                cursor = edit.end;
+            }
+            if (!wrapper.childNodes.length) continue;
+            wrapper.append(text.slice(cursor));
+            node.replaceWith(wrapper);
+            overlay.set(node, { wrapper, text });
+        }
+    }
+
+    function hideMenu() {
+        $("tracked-menu").hidden = true; menuChange = null;
+    }
+
+    function choose(id, scroll = false) {
+        current = id;
+        hideMenu();
+        render();
+        if (scroll) marks.get(id)?.scrollIntoView({ block: "center" });
+    }
+
+    function changeDetails(item) {
+        const details = element("div");
+        for (const edit of item.edits) {
+            details.append(element("h3", edit.file));
+            if (edit.relatedReason) details.append(element("p", edit.relatedReason, "hint"));
+            details.append(diff(edit.original, edit.replacement));
+        }
+        return details;
+    }
+
+    async function decide(id, accept) {
+        const item = changes.find(change => change.id === id);
+        if (!item || busy || item.error || (accept && (item.stale || item.wait))) return;
+        busy = true;
+        hideMenu();
+        render();
+        try {
+            if (accept && !marks.has(id) && !await confirmAction("Accept this tracked change?",
+                `${item.body}\n\nApply the displayed changes together locally? Nothing is posted or published.`, changeDetails(item))) return;
+            await api("change-decide", { id, batchId: item.batchId, accept });
+            if (accept) await rebuild();
+            await refresh();
+            notice(accept ? "Change accepted locally." : "Change rejected. No source was changed.");
+        } finally { busy = false; render(); }
+    }
+
+    function render() {
+        const index = changes.findIndex(change => change.id === current);
+        const item = changes[index], panel = $("tracked-change");
+        $("tracked-count").textContent = changes.length;
+        $("tracked-count").hidden = !changes.length;
+        $("apply-all-changes").disabled = busy || !changes.some(change => !change.error);
+        $("tracked-prev").disabled = index <= 0;
+        $("tracked-next").disabled = index < 0 || index === changes.length - 1;
+        $("tracked-position").textContent = item ? `${index + 1} of ${changes.length}` : "No pending changes";
+        for (const [id, mark] of marks) mark.classList.toggle("tracked-current", id === current);
+        if (!visible) return;
+        panel.replaceChildren();
+        if (!item) return;
+        panel.append(element("p", item.body, "body"));
+        if (item.error) panel.append(element("p", item.error, "hint"));
+        if (item.wait) panel.append(element("p", item.wait, "hint"));
+        if (item.stale) panel.append(element("p", "Source changed. Reject this suggestion and request a new one.", "hint"));
+        panel.append(changeDetails(item));
+        if (!item.error) {
+            const actions = element("div", undefined, "inline");
+            const accept = button("Accept change", () => decide(item.id, true));
+            const reject = button("Reject change", () => decide(item.id, false));
+            accept.disabled = busy || !!item.stale || !!item.wait; reject.disabled = busy;
+            actions.append(accept, reject);
+            panel.append(actions);
+        }
+    }
+
+    $("tracked-prev").addEventListener("click", () => choose(changes[changes.findIndex(item => item.id === current) - 1]?.id, true));
+    $("tracked-next").addEventListener("click", () => choose(changes[changes.findIndex(item => item.id === current) + 1]?.id, true));
+    $("tracked-accept").addEventListener("click", run(() => decide(menuChange, true)));
+    $("tracked-reject").addEventListener("click", run(() => decide(menuChange, false)));
+    $("apply-all-changes").addEventListener("click", run(async () => {
+        const spec = getSpec();
+        if (!spec || busy) return;
+        busy = true;
+        render();
+        try {
+            const plan = await api("changes-plan", { spec });
+            if (!plan.changes.length) { notice("No pending changes to apply."); return; }
+            const details = element("div");
+            for (const change of plan.changes) {
+                const row = element("details");
+                row.append(element("summary", `${change.complex ? "Complex" : "Individual"}: ${change.body.slice(0, 180)}`), changeDetails(change));
+                details.append(row);
+            }
+            const github = plan.changes.some(change => change.thread?.startsWith("github:"));
+            const message = `Apply ${plan.changes.length} proposals locally, individual changes first, then complex ones. Continue past stale or conflicting proposals and leave their comments open. Resolve only comments whose changes were applied.${github ? ` This includes resolving eligible GitHub threads on PR #${plan.pr?.number ?? "?"}.` : ""} No replies are posted and no source is published.`;
+            if (!await confirmAction("Apply all changes and resolve their comments?", message, details) || spec !== getSpec()) return;
+            notice("Applying reviewed changes...");
+            const result = await api("changes-apply", { spec, token: plan.token, confirm: true });
+            const summary = `${result.applied.length} applied · ${result.resolved.length} comments resolved · ${result.remaining} changes still pending`;
+            const errors = [...result.failed, ...result.resolutionErrors].map(item => item.error);
+            try {
+                if (spec === getSpec() && result.applied.length) await rebuild();
+                if (spec === getSpec()) await refresh();
+            } catch (error) { errors.push(error.message); }
+            notice(errors.length ? `${summary}\n${[...new Set(errors)].join("\n")}` : summary, errors.length > 0);
+        } finally { busy = false; render(); }
+    }));
+    document.addEventListener("pointerdown", event => { if (!$("tracked-menu").contains(event.target)) hideMenu(); });
+    document.addEventListener("keydown", event => { if (event.key === "Escape") hideMenu(); });
+
+    return {
+        clear: clearMarks,
+        repaint() { paint(); render(); },
+        update(next, nextFingerprint) {
+            const value = JSON.stringify([nextFingerprint, next]);
+            if (value === signature) return;
+            signature = value;
+            fingerprint = nextFingerprint;
+            const index = changes.findIndex(item => item.id === current);
+            changes = next;
+            if (!changes.some(item => item.id === current)) current = changes[Math.min(Math.max(0, index), changes.length - 1)]?.id;
+            hideMenu();
+            paint();
+            render();
+        },
+        show(value) {
+            if (visible === value) return;
+            visible = value;
+            hideMenu();
+            paint();
+            render();
+        },
+        mount(doc) {
+            doc.addEventListener("click", event => {
+                const mark = event.target.closest("[data-change-id].tracked-mark");
+                if (mark && marks.get(mark.dataset.changeId) === mark) choose(mark.dataset.changeId);
+            });
+            doc.addEventListener("contextmenu", event => {
+                const mark = event.target.closest("[data-change-id].tracked-mark"), id = mark?.dataset.changeId;
+                if (!mark || marks.get(id) !== mark || busy) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                choose(id);
+                menuChange = id;
+                const menu = $("tracked-menu");
+                const rect = frame.getBoundingClientRect();
+                menu.hidden = false;
+                menu.style.left = `${Math.max(4, Math.min(rect.left + frame.clientLeft + event.clientX, window.innerWidth - menu.offsetWidth - 4))}px`;
+                menu.style.top = `${Math.max(4, Math.min(rect.top + frame.clientTop + event.clientY, window.innerHeight - menu.offsetHeight - 4))}px`;
+                $("tracked-accept").focus({ preventScroll: true });
+            }, true);
+            doc.addEventListener("keydown", event => {
+                if (event.key === "Escape") hideMenu();
+                if (event.key === "Enter" || event.key === " ") {
+                    const id = event.target.dataset?.changeId;
+                    if (marks.get(id) === event.target) { event.preventDefault(); choose(id); }
+                }
+            });
+            doc.addEventListener("pointerdown", hideMenu);
+            frame.contentWindow.addEventListener("wheel", hideMenu, { passive: true });
+            paint();
+            render();
+        },
+    };
+}

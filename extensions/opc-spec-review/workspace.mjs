@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile, readdir, realpath, mkdir, rename, unlink, open } from "node:fs/promises";
+import { readFile, writeFile, readdir, realpath, mkdir, rename, unlink, open, lstat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReviewDesk } from "./review.mjs";
@@ -207,7 +207,36 @@ export class ReviewWorkspace {
         check(/^source\//.test(file) && /\.(md|json)$/i.test(file), "Only mapped Markdown and JSON source files may be read.");
         return readFile(await contained(path.join(this.root, "source"), file.slice(7)), "utf8");
     }
-    async acceptedFile(file) {
+    async relatedSource(spec, file) {
+        this.spec(spec);
+        const parts = file.split("/");
+        const reserved = /^(?:_.*|build|dist|out|generated|artifacts|node_modules|bin|obj|site|config)$/i;
+        const guidance = /^(?:authoring|agents|rules|agreement-of-use|contributing|code_of_conduct|security|license|copilot-instructions)\.md$/i;
+        check(/\.md$/i.test(file) && (parts.length === 1 || /^(source|docs)$/.test(parts[0])) &&
+            parts.every(part => part && !part.startsWith(".") && !/[\\:\u0000-\u001f]|[. ]$/.test(part) && !reserved.test(part)) &&
+            !guidance.test(parts.at(-1)), "Related edits must target authored Markdown under source/, docs/, or at the repository root.");
+        const components = parts.map(part => part.toLowerCase());
+        check(!this.specs.some(other => other.name !== spec && (components.includes(other.name.toLowerCase()) ||
+            other.main?.toLowerCase() === file.toLowerCase())), "Related edits cannot target another specification.");
+        check(!Object.values(this.previews.get(spec)?.map ?? {}).some(location => location.generated && location.file.toLowerCase() === file.toLowerCase()),
+            "Related edits cannot target generated Markdown.");
+        const listed = await this.command("git", ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", file]);
+        const entries = listed.split("\0").filter(Boolean);
+        const entry = entries.length === 1 && /^(100644|100755) [a-f0-9]+ 0\t(.+)$/.exec(entries[0]);
+        check(entry && entry[2] === file, `Related file ${file} must be a tracked regular file at that exact path.`);
+        let current = this.root;
+        for (const [index, part] of parts.entries()) {
+            current = path.join(current, part);
+            const stat = await lstat(current);
+            const last = index === parts.length - 1;
+            check(!stat.isSymbolicLink() && (last ? stat.isFile() : stat.isDirectory()), "Related edits cannot follow symbolic links or junctions.");
+            if (last) check(stat.size <= 2_000_000, `Related file ${file} exceeds the 2 MB review limit.`);
+        }
+        const target = await contained(this.root, file);
+        return { target, text: await readFile(target, "utf8") };
+    }
+    async acceptedFile({ file, relatedSpec }) {
+        if (relatedSpec) return (await this.relatedSource(relatedSpec, file)).text;
         return file === rulesFile ? (await readRules(this.root)).text : this.source(file);
     }
     async fingerprintInputs(specName) {
@@ -527,8 +556,8 @@ export class ReviewWorkspace {
             return { requestId, status: request.status };
         });
     }
-    async decide(id, accept) {
-        return this.exclusive(async () => {
+    async decide(id, accept, run = task => this.exclusive(task)) {
+        return run(async () => {
             await this.assertBranch();
             const request = this.state.requests.find(item => item.id === id);
             check(["edit", "question"].includes(request?.kind) && ["queued", "proposed"].includes(request.status), "Draft is no longer pending.");
@@ -562,11 +591,12 @@ export class ReviewWorkspace {
             await this.assertBranch();
             const change = this.state.accepted.at(-1);
             check(change, "No canvas edit to undo.");
-            const current = await this.acceptedFile(change.file);
+            const related = change.relatedSpec && await this.relatedSource(change.relatedSpec, change.file);
+            const current = related ? related.text : await this.acceptedFile(change);
             const currentHash = current === null ? null : digest(current);
             check(currentHash === change.afterHash || currentHash === change.beforeHash, "File changed after the canvas edit. Undo refused to avoid overwriting those changes.");
             if (currentHash === change.afterHash) {
-                const file = await contained(this.root, change.file);
+                const file = related ? related.target : await contained(this.root, change.file);
                 if (change.before === null) await unlink(file);
                 else await atomic(file, change.before);
             }
@@ -635,7 +665,7 @@ export class ReviewWorkspace {
                 const origin = await this.github();
                 check((await this.github(true)).toLowerCase() === origin.toLowerCase(), "The push destination differs from the checkout's verified repository.");
                 const hashes = Object.fromEntries(await Promise.all(files.map(async file => {
-                    const text = await this.acceptedFile(file);
+                    const text = await this.acceptedFile(this.state.accepted.findLast(change => change.file === file));
                     check(text !== null, `${file} disappeared after it was accepted.`);
                     return [file, digest(text)];
                 })));

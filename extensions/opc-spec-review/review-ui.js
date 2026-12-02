@@ -46,11 +46,13 @@ function rangeFor(node, quote) {
     return range;
 }
 
-export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild, requestCard }) {
+export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild, requestCard,
+    beforeRender, afterRender, onSnapshot }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
     const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map(), questionInputs = new Map();
     const collapsedThreads = new Map();
+    let preferencesLoaded = false, revealed;
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
     const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.stale && !snapshot.needsRefresh;
@@ -76,6 +78,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const block = node.closest(BLOCK) ?? mapped ?? node;
         const quote = current?.isCollapsed === false ? plain(current.toString()) : "";
         const range = quote && current.rangeCount ? current.getRangeAt(0) : null;
+        if (node.closest(".tracked-mark") || range && [...doc.querySelectorAll(".tracked-mark")].some(mark => range.intersectsNode(mark))) {
+            selection = null;
+            $("edit-selection").disabled = $("new-comment").disabled = $("selection-comment").disabled = true;
+            return null;
+        }
         selection = { element: mapped?.id ?? "", quote, locator: nodePath(block), context: plain(block.textContent).slice(0, 500),
             across: current?.isCollapsed === false && owner(current.anchorNode) !== owner(current.focusNode),
             ...(range ? {
@@ -253,6 +260,15 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 };
             }),
         ];
+        const sort = $("thread-sort").value;
+        if (sort !== "occurrence") {
+            const time = thread => Date.parse(thread.created);
+            return threads.sort((a, b) => {
+                const left = time(a), right = time(b);
+                if (Number.isNaN(left) || Number.isNaN(right)) return Number(Number.isNaN(left)) - Number(Number.isNaN(right));
+                return sort === "newest" ? right - left : left - right;
+            });
+        }
         return threads.map(thread => {
             const placement = thread.placement;
             if (!placement) return { thread };
@@ -289,8 +305,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         paint(threads);
         if (toCard) {
             if (!document.getElementById(`thread-${key}`)) {
-                setMode(true);
-                $("thread-filter").value = "all";
+                revealed = key;
                 render(true);
             }
             const card = document.getElementById(`thread-${key}`);
@@ -303,6 +318,13 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("context-view").setAttribute("aria-pressed", String(!value));
         $("list-view").setAttribute("aria-pressed", String(value));
         $("thread-filter").hidden = !value;
+    }
+
+    async function savePreferences() {
+        revealed = null;
+        if (!snapshot) return;
+        render(true);
+        await call("comment-preferences", { filter: $("thread-filter").value, sort: $("thread-sort").value, listMode });
     }
 
     function threadCollapsed(thread) {
@@ -482,7 +504,6 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                     snapshot = { ...snapshot, [collection]: snapshot[collection].map(item => item.id === thread.id ? { ...item, ...updated } : item) };
                     signature = "";
                     collapsedThreads.set(`${spec}:${thread.key}`, { resolved: updated.resolved, collapsed: updated.resolved });
-                    if (listMode && $("thread-filter").value === (updated.resolved ? "open" : "resolved")) $("thread-filter").value = "all";
                     render(true);
                     document.getElementById(card.id)?.querySelector(".thread-toggle")?.focus({ preventScroll: true });
                 } finally { resolve.disabled = false; }
@@ -498,6 +519,10 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
 
     function render(force = false) {
         if (!snapshot) return;
+        const container = $("comments");
+        const focus = document.activeElement;
+        if (!force && container.contains(focus) && (focus.matches("textarea,input") || focus.closest("details[open]"))) return false;
+        beforeRender();
         const threads = allThreads();
         const open = prOpen();
         const present = new Set(threads.filter(item => batchEligible(item, open)).map(item => item.key));
@@ -509,15 +534,13 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("address-all").hidden = $("address-selected").hidden = !present.size;
         $("address-selected").disabled = !checked.size;
         const filter = $("thread-filter").value;
-        const visible = listMode ? threads.filter(item => filter === "all" || filter === "resolved" && item.resolved ||
-            filter === "open" && !item.resolved || filter === "local" && item.local)
-            : threads.filter(item => item.key === active || item.placement);
-        const container = $("comments");
-        const focus = document.activeElement;
-        if (!force && container.contains(focus) && (focus.matches("textarea,input") || focus.closest("details[open]"))) return false;
+        const visible = threads.filter(item => item.key === revealed || (listMode
+            ? filter === "all" || filter === "resolved" && item.resolved || filter === "open" && !item.resolved || filter === "local" && item.local
+            : item.key === active || item.placement));
         container.replaceChildren(...visible.map(item => threadCard(item, open)));
         if (!visible.length) container.append(element("p", threads.length ? "No threads in this view. Try All threads or change the filter." : "Select text and choose New comment.", "empty"));
         paint(threads);
+        afterRender();
         return true;
     }
 
@@ -539,10 +562,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (sendRules && !viewer) throw new Error("GitHub did not identify the posting account.");
         const detail = expanded ? `${expanded.body}\n\nThis proposal goes beyond the comment's context. Apply only this proposal locally? ` :
             `Apply ${selected.size} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. `;
+        const changes = expanded && largerChangeDetails(expanded);
         if (!await confirmAction(expanded ? (sendRules ? "Allow this larger change and reply?" : "Allow this larger change?") :
             (sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?"), detail +
             (sendRules ? `Reply with the exact saved rules on PR #${pr.number} as ${viewer}. Replies without a GitHub thread stay local. No source changes are pushed.` :
-                "Nothing is published or posted."))) return;
+                "Nothing is published or posted."), changes)) return;
         await call("batch-apply", { id: job.id, items: [...selected], confirm: true, ...(expanded && { confirmExpanded: expanded.id }) });
         await rebuild();
         if (!sendRules) return;
@@ -553,6 +577,19 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const result = await call("batch-reply", { id: job.id, entries, revision: rev(pr), viewer, confirm: true });
         await loadRemote();
         replyResult(result);
+    }
+
+    function largerChangeDetails(item) {
+        const details = element("div");
+        if (item.proposedRule) details.append(element("h3", "rules.md"),
+            diff(item.ruleRequest.previous ?? "", item.proposedRule));
+        const edits = item.edits ?? [{ ...item.source, replacement: item.replacement }];
+        for (const edit of edits) {
+            details.append(element("h3", edit.file));
+            if (edit.relatedReason) details.append(element("p", `Related file: ${edit.relatedReason}`, "hint"));
+            details.append(diff(edit.original, edit.replacement));
+        }
+        return details;
     }
 
     function batchItem(job, item) {
@@ -568,7 +605,9 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         }
         if (item.state === "expanded") for (const edit of item.edits) {
             const details = element("details");
-            details.append(element("summary", `Proposed edit · ${edit.file}`), diff(edit.original, edit.replacement));
+            details.append(element("summary", `${edit.relatedReason ? "Related edit" : "Proposed edit"} · ${edit.file}`));
+            if (edit.relatedReason) details.append(element("p", edit.relatedReason, "hint"));
+            details.append(diff(edit.original, edit.replacement));
             row.append(details);
         }
         if (item.applied) row.append(element("p", "Applied locally", "meta"));
@@ -679,6 +718,14 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (id !== request || spec !== getSpec()) return;
         const nextSignature = JSON.stringify(next);
         snapshot = next;
+        if (!preferencesLoaded) {
+            const { filter = "all", sort = "occurrence", listMode: mode = false } = next.preferences ?? {};
+            $("thread-filter").value = filter;
+            $("thread-sort").value = sort;
+            setMode(mode);
+            preferencesLoaded = true;
+        }
+        onSnapshot(next.changes ?? [], next.changeFingerprint);
         if (!force && nextSignature === signature) return;
         $("rule-guidance").hidden = !snapshot.guidance && !snapshot.ruleError;
         $("rule-guidance-text").textContent = snapshot.ruleError ?? snapshot.guidance ?? "";
@@ -705,7 +752,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (!await confirmAction(all ? "Address all open comments?" : "Address selected comments?",
             `Ask Copilot once to address ${all ? `eligible ${scope} for this specification (up to ${count})` : `${count} selected ${scope}`}. Marked rules include a document-wide review. Results are proposals only. Nothing is posted or published.`)) return;
         await call("batch-start", { all, keys, revision: pr ? rev(pr) : null });
-        checked.clear(); tab(null); setMode(true); $("thread-filter").value = "all"; await update(true);
+        checked.clear(); tab(null); await update(true);
         notice("Review batch queued. Proposals and draft replies will appear on the comments.");
     }
     async function startOrReanchor() {
@@ -759,9 +806,10 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             notice("Comment saved locally.");
         } finally { $("save-comment").disabled = false; }
     }));
-    $("context-view").addEventListener("click", () => { setMode(false); render(true); });
-    $("list-view").addEventListener("click", () => { setMode(true); render(true); });
-    $("thread-filter").addEventListener("change", () => render(true));
+    $("context-view").addEventListener("click", run(() => { setMode(false); return savePreferences(); }));
+    $("list-view").addEventListener("click", run(() => { setMode(true); return savePreferences(); }));
+    $("thread-filter").addEventListener("change", run(savePreferences));
+    $("thread-sort").addEventListener("change", run(savePreferences));
     $("pr-tools").addEventListener("click", () => prPanel($("pr-panel").hidden));
     $("comments-github").addEventListener("click", () => prPanel(true));
     $("keep-drafting").addEventListener("click", () => prPanel(false));
@@ -814,6 +862,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         async showComment(id) {
             tab(null);
             active = localKey({ id });
+            revealed = active;
             await update(true);
             const card = document.getElementById(`thread-${active}`);
             card?.focus({ preventScroll: true });
@@ -822,6 +871,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         hasUnsaved: () => !$("comment-composer").hidden && !!$("comment-body").value,
         clear() {
             closeSelectionMenu();
+            preferencesLoaded = false; revealed = null;
             selection = null; editingAnchor = null; active = null; snapshot = null; checked.clear(); signature = ""; conversationSignature = "";
             $("comment-composer").hidden = true; $("comment-body").value = ""; composerAnchor = null;
             replyInputs.clear(); questionInputs.clear(); chosenEdits.clear(); document.querySelector(".reply-review")?.remove();

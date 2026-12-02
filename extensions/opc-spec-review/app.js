@@ -1,4 +1,5 @@
 import { reviewUI } from "./review-ui.js";
+import { trackedUI } from "./tracked-ui.js";
 
 const $ = id => document.getElementById(id);
 const token = location.pathname.split("/")[1];
@@ -109,6 +110,7 @@ function restoreReader(position) {
 }
 function notice(message, error = false) { $("notice").textContent = message; $("notice").classList.toggle("error", error); }
 function tab(name) {
+    tracked.show(name === "tracked");
     document.querySelectorAll(".tab").forEach(item => { item.hidden = item.id !== `tab-${name}`; });
     document.querySelectorAll("[data-tab]").forEach(item => item.setAttribute("aria-expanded", String(item.dataset.tab === name)));
     if (name) $(`tab-${name}`)?.scrollIntoView({ block: "nearest" });
@@ -132,12 +134,13 @@ function link(text, url) {
     if (typeof url === "string" && url.startsWith("https://github.com/")) { node.href = url; node.target = "_blank"; node.rel = "noopener noreferrer"; }
     return node;
 }
-function confirmAction(title, text) {
+function confirmAction(title, text, details) {
     $("confirm-title").textContent = title; $("confirm-text").textContent = text;
+    $("confirm-details").replaceChildren(...(details ? [details] : []));
     const dialog = $("confirm-dialog");
     dialog.showModal();
     return new Promise(resolve => {
-        const done = value => { dialog.close(); $("confirm-yes").onclick = null; $("confirm-cancel").onclick = null; dialog.oncancel = null; resolve(value); };
+        const done = value => { dialog.close(); $("confirm-details").replaceChildren(); $("confirm-yes").onclick = null; $("confirm-cancel").onclick = null; dialog.oncancel = null; resolve(value); };
         $("confirm-yes").onclick = () => done(true); $("confirm-cancel").onclick = () => done(false);
         dialog.oncancel = event => { event.preventDefault(); done(false); };
     });
@@ -150,6 +153,7 @@ async function refresh() {
     $("draft-count").textContent = state.requests.filter(item => pending.has(item.status)).length || "";
     if (preview && !state.previews.includes(currentSpec)) {
         preview = null;
+        tracked.update([]);
         $("preview-status").textContent = "Stale - rebuild before editing";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     }
@@ -167,6 +171,7 @@ async function build() {
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
         $("selection-meta").textContent = "Highlight rendered text or click a source pencil.";
         $("quote").hidden = true;
+        tracked.clear();
         if (renderedSpec && !frame.hidden) readerPositions.set(renderedSpec, captureReader());
         $("welcome").hidden = true; $("paper").hidden = frame.hidden = false;
         restorePosition = readerPositions.get(currentSpec);
@@ -231,7 +236,9 @@ frame.addEventListener("load", run(async () => {
         }
     }));
     review.mount();
+    tracked.clear();
     restoreReader(restorePosition);
+    tracked.mount(doc);
     restorePosition = null;
 }));
 async function requestEdit(manual) {
@@ -329,8 +336,12 @@ async function renderDrafts() {
         input?.setSelectionRange(...caret);
     }
 }
+const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, confirmAction, rebuild: build,
+    refresh: () => review.update(true), getSpec: () => currentSpec,
+    ready: fingerprint => !!preview && renderedPreview === preview && preview.fingerprint === fingerprint });
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
-    getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard });
+    getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
+    beforeRender: tracked.clear, afterRender: tracked.repaint, onSnapshot: tracked.update });
 document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
     tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
     if (node.closest("details")) node.closest("details").open = false;
@@ -350,9 +361,11 @@ document.querySelectorAll("[data-instruction]").forEach(node => node.addEventLis
 $("build").addEventListener("click", run(async () => { await build(); await review.loadRemote(); }));
 $("spec").addEventListener("change", run(async () => {
     if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }
+    tracked.clear();
     if (renderedSpec) readerPositions.set(renderedSpec, captureReader());
     currentSpec = $("spec").value; preview = null; selected = null;
     review.clear();
+    tracked.update([]);
     $("paper").hidden = frame.hidden = true; $("welcome").hidden = false;
     $("source").value = ""; $("source").disabled = true; $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     $("preview-status").textContent = "Build this specification to edit";

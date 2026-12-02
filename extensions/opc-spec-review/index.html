@@ -15,6 +15,7 @@
       <button id="new-comment" class="primary" aria-keyshortcuts="Control+Alt+m" disabled>New comment</button>
       <button id="pr-tools" aria-controls="pr-panel" aria-expanded="false">Pull request</button>
       <button data-tab="drafts" aria-controls="tab-drafts" aria-expanded="false">Activity <span id="draft-count"></span></button>
+      <button id="apply-all-changes" disabled>Apply all changes...</button>
       <details class="overflow"><summary>More tools</summary>
         <div class="toolbar"><button id="build">Rebuild preview</button><button id="undo">Undo last edit</button>
           <button data-tab="tools" aria-controls="tab-tools" aria-expanded="false">Diagnostics &amp; repository</button>
@@ -30,6 +31,7 @@
         <button id="find-next">Find next</button>
         <button id="selection-comment" aria-keyshortcuts="Control+Alt+m" disabled>Comment on selection</button>
         <button data-tab="edit" aria-controls="tab-edit" aria-expanded="false" id="edit-selection" disabled>Edit or ask</button>
+        <button data-tab="tracked" aria-controls="tab-tracked" aria-expanded="false">Tracked changes <span id="tracked-count" class="badge" hidden></span></button>
         <span id="preview-status">No local preview</span>
       </div>
       <div id="welcome"><h2>Read the published layout</h2><p>The pinned OPC publisher renders clauses, tables, cross-references, and figures. Select text or focus a section to leave a comment.</p></div>
@@ -59,6 +61,7 @@
         <div class="view-switch" aria-label="Comment view"><button id="context-view" aria-pressed="true">In context</button><button id="list-view" aria-pressed="false">All threads</button></div>
         <div class="review-actions inline">
           <select id="thread-filter" aria-label="Filter comments" hidden><option value="all">All states</option><option value="open">Open</option><option value="resolved">Resolved</option><option value="local">Local</option></select>
+          <select id="thread-sort" aria-label="Sort comments"><option value="occurrence">Document order</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
           <button id="stage-review" hidden>Stage local drafts</button><button id="submit-review" hidden>Submit review...</button>
           <button id="address-all" hidden>Address all open</button><button id="address-selected" hidden>Address selected</button>
         </div>
@@ -90,6 +93,11 @@
         <div class="inline"><h2>Activity and changes</h2><button data-close-drawer>Close</button></div>
         <p class="hint">Review standalone source drafts and repository operations here. Answers and replies appear on their comments.</p><div id="drafts"></div>
       </section>
+      <section id="tab-tracked" class="tab drawer" hidden>
+        <div class="inline"><h2>Tracked changes</h2><button data-close-drawer>Close</button></div>
+        <div class="inline"><button id="tracked-prev">Previous</button><button id="tracked-next">Next</button><span id="tracked-position" aria-live="polite"></span></div>
+        <div id="tracked-change"></div>
+      </section>
       <section id="tab-tools" class="tab drawer" hidden>
         <div class="inline"><h2>Diagnostics and repository</h2><button data-close-drawer>Close</button></div>
         <label for="target">Repository or PR URL</label><input id="target" placeholder="owner/repo or GitHub PR URL"><button id="open-target">Open in separate session</button>
@@ -111,6 +119,9 @@
   <div id="selection-menu" role="menu" aria-label="Selected text" hidden>
     <button id="context-comment" role="menuitem">New comment</button>
   </div>
-  <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">Confirm action</h2><p id="confirm-text"></p><div class="inline"><button id="confirm-cancel">Cancel</button><button id="confirm-yes" class="primary">Confirm</button></div></dialog>
+  <div id="tracked-menu" class="inline" role="group" aria-label="Tracked change actions" hidden>
+    <button id="tracked-accept">Accept change</button><button id="tracked-reject">Reject change</button>
+  </div>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">Confirm action</h2><p id="confirm-text"></p><div id="confirm-details" class="proposal-details"></div><div class="inline"><button id="confirm-cancel">Cancel</button><button id="confirm-yes" class="primary">Confirm</button></div></dialog>
 </body>
 </html>

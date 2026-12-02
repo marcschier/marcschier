@@ -351,6 +351,12 @@ test("rendered comments, reader position, and question-to-edit flow work through
     });
     await t.test("comments follow document order and larger edits wait for separate approval", async () => {
         const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
+        const guide = "docs/guide.md", guideText = "See [Section 8](../source/Demo/spec.md#section-8).\n";
+        await mkdir(path.join(root, "docs"));
+        await writeFile(path.join(root, guide), guideText);
+        const command = workspace.command;
+        workspace.command = async (program, args) => program === "git" && args[0] === "--literal-pathspecs" && args.at(-1) === guide
+            ? `100644 ${"a".repeat(40)} 0\t${guide}\0` : command(program, args);
         const save = (element, quote, body) => desk.saveDraft({ spec, element, quote, body, fingerprint: workspace.previews.get(spec).fingerprint });
         const unplaced = await save("", "", "Unplaced note");
         const later = await save("sec_5", "explains", "Later in the same paragraph");
@@ -371,7 +377,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         const wider = job.items.find(item => item.key === `local:${later.id}`);
         const report = (itemId, outcome, fields) => desk.reportBatch({ batchId: id, attempt: job.attempt, itemId, outcome, body: "Reviewed the change.", ...fields });
         await report(ordinary.itemId, "edit", { replacement: "Example 1" });
-        await report(wider.itemId, "expanded", { edits: [{ file, before: "## Section 8", after: "## Scope overview" }] });
+        await report(wider.itemId, "expanded", { edits: [
+            { file, before: "## Section 8", after: "## Scope overview" },
+            { file: guide, before: "#section-8", after: "#scope-overview", relatedReason: "Keep the implementer guide link working." },
+        ] });
         const applyLarger = `[...${card(later)}.querySelectorAll('button')].find(button => button.textContent === 'Review larger change...')`;
         await until(() => evaluate(`${applyLarger}?.disabled`));
         await evaluate("[...document.querySelectorAll('#batches .batch')][0].querySelector('button').click()");
@@ -384,13 +393,19 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await evaluate(`${applyLarger}.click()`);
         await until(() => evaluate("document.getElementById('confirm-dialog').open"));
         assert.equal(await evaluate("document.getElementById('confirm-title').textContent"), "Allow this larger change?");
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('#confirm-details h3')].map(node => node.textContent)"), [file, guide]);
+        const details = await evaluate("document.getElementById('confirm-details').textContent");
+        for (const text of ["- ## Section 8", "+ ## Scope overview", "- #section-8", "+ #scope-overview", "Keep the implementer guide link working."])
+            assert(details.includes(text));
         await evaluate("document.getElementById('confirm-cancel').click()");
         assert.match(await workspace.source(file), /## Section 8/);
+        assert.equal(await readFile(path.join(root, guide), "utf8"), guideText);
         await evaluate(`${applyLarger}.click()`);
         await until(() => evaluate("document.getElementById('confirm-dialog').open"));
         await evaluate("document.getElementById('confirm-yes').click()");
         await loaded(10);
         assert.match(await workspace.source(file), /## Scope overview/);
+        assert.equal(await readFile(path.join(root, guide), "utf8"), guideText.replace("#section-8", "#scope-overview"));
     });
     const threadAction = (key, action) => evaluate(`(() => {
         const card = document.getElementById(${JSON.stringify(`thread-${key}`)});
@@ -502,6 +517,69 @@ test("rendered comments, reader position, and question-to-edit flow work through
             hold.resolve();
         }
     });
+    await t.test("tracked changes render additions and deletions and accept or reject one suggestion at a time", async () => {
+        const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
+        const { fingerprint } = await desk.changeContext(spec);
+        const stage = (before, after) => desk.stageChange({ spec, fingerprint, explanation: "Review this wording.", edits: [{ file, before, after }] });
+        const first = await stage("Paragraph 11 explains a requirement.", "Paragraph 11 states an obligation.");
+        const second = await stage("Paragraph 12 explains a requirement.", "Paragraph 12 clarifies the rule.");
+        const block = id => `${doc}.querySelector('[data-change-id="${id}"]')`;
+        await evaluate("document.querySelector('[data-tab=tracked]').click()");
+        await until(() => evaluate(`!!${block(first.id)} && !!${block(second.id)}`));
+        assert.deepEqual(await evaluate(`[${block(first.id)}.querySelector('del').textContent, ${block(first.id)}.querySelector('ins').textContent]`),
+            ["explains a requirement", "states an obligation"]);
+        await evaluate("document.getElementById('tracked-next').click()");
+        assert.equal(await evaluate("document.getElementById('tracked-position').textContent"), "2 of 2");
+        await evaluate(`${block(second.id)}.querySelector('del').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))`);
+        assert.equal(await evaluate("document.getElementById('tracked-menu').hidden"), false);
+        await evaluate("document.getElementById('tracked-reject').click()");
+        await until(() => evaluate(`!${block(second.id)}`));
+        assert.match(await workspace.source(file), /Paragraph 12 explains a requirement/);
+        await evaluate("[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Accept change').click()");
+        await loaded(11);
+        assert.match(await workspace.source(file), /Paragraph 11 states an obligation/);
+        assert.equal(await evaluate(`${doc}.querySelectorAll('.tracked-mark').length`), 0);
+
+        const guide = "docs/guide.md", heading = "## Scope overview";
+        const grouped = await desk.stageChange({ spec, fingerprint: (await desk.changeContext(spec)).fingerprint, explanation: "Rename the section and its guide link.",
+            edits: [{ file, before: heading, after: "## Related scope" }, {
+                file: guide, before: "#scope-overview", after: "#related-scope", relatedReason: "Update the implementer guide link.",
+            }] });
+        await until(() => evaluate("document.getElementById('tracked-change').textContent.includes('Rename the section')"));
+        assert.equal(await evaluate(`!!${block(grouped.id)}`), false);
+        const accept = "[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Accept change')";
+        await evaluate(`${accept}.click()`);
+        await until(() => evaluate("document.getElementById('confirm-dialog').open"));
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('#confirm-details h3')].map(node => node.textContent)"), [file, guide]);
+        assert.match(await workspace.source(file), /## Scope overview/);
+        assert.match(await readFile(path.join(root, guide), "utf8"), /#scope-overview/);
+        await evaluate("document.getElementById('confirm-yes').click()");
+        await loaded(12);
+        assert.match(await workspace.source(file), /## Related scope/);
+        assert.match(await readFile(path.join(root, guide), "utf8"), /#related-scope/);
+    });
+    await t.test("the top apply-all control requires confirmation and leaves unrelated comments open", async () => {
+        const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
+        const { fingerprint } = await desk.changeContext(spec);
+        const open = await desk.saveDraft({ spec, fingerprint, element: "sec_23", body: "No edit suggested for this comment" });
+        await desk.stageChange({ spec, fingerprint, explanation: "Independent tracked suggestion.",
+            edits: [{ file, before: "Paragraph 22 explains", after: "Paragraph 22 introduces" }] });
+        await until(() => evaluate("!document.getElementById('apply-all-changes').disabled"));
+        const begin = async () => {
+            await evaluate("document.getElementById('apply-all-changes').click()");
+            await until(() => evaluate("document.getElementById('confirm-dialog').open"));
+        };
+        await begin();
+        assert.match(await evaluate("document.getElementById('confirm-title').textContent"), /Apply all changes and resolve/);
+        assert.match(await evaluate("document.getElementById('confirm-details').textContent"), /Paragraph 22 introduces/);
+        await evaluate("document.getElementById('confirm-cancel').click()");
+        assert.match(await workspace.source(file), /Paragraph 22 explains/);
+        await begin();
+        await evaluate("document.getElementById('confirm-yes').click()");
+        await loaded(13);
+        assert.match(await workspace.source(file), /Paragraph 22 introduces/);
+        assert.equal(desk.record(spec).drafts.find(item => item.id === open.id).resolved, false);
+    });
     await t.test("draft save confirms while a large review poll is still pending", async () => {
         const spec = "Demo", desk = workspace.review, preview = workspace.previews.get(spec);
         const file = "source/Demo/history.md", oldFingerprint = "synthetic-preview-0";
@@ -574,6 +652,47 @@ test("rendered comments, reader position, and question-to-edit flow work through
         }
         assert(repeat < 350, `Repeated large review snapshot took ${Math.round(repeat)} ms`);
         await until(() => evaluate("document.getElementById('comments').textContent.includes('Save without waiting for review')"));
+    });
+    await t.test("comment sort and filter survive saving a comment and reopening the canvas", async () => {
+        const spec = "Demo", desk = workspace.review;
+        const post = (element, body) => desk.saveDraft({ spec, element, body, fingerprint: workspace.previews.get(spec).fingerprint });
+        const later = await post("sec_5", "Later location, older comment");
+        const earlier = await post("sec_3", "Earlier location, newer comment");
+        const drafts = desk.record(spec).drafts;
+        drafts.find(item => item.id === later.id).created = "2024-01-01T00:00:00Z";
+        drafts.find(item => item.id === earlier.id).created = "2025-01-01T00:00:00Z";
+        const set = (id, value) => evaluate(`(() => {
+            const select = document.getElementById('${id}'); select.value = '${value}'; select.dispatchEvent(new Event('change'));
+        })()`);
+        const order = () => evaluate(`[...document.querySelectorAll('#comments .thread')].map(card => card.id).filter(id =>
+            id === 'thread-local:${later.id}' || id === 'thread-local:${earlier.id}')`);
+        const expected = newest => (newest ? [earlier, later] : [later, earlier]).map(item => `thread-local:${item.id}`);
+        await evaluate("document.getElementById('list-view').click()");
+        await set("thread-filter", "open");
+        await until(async () => (await order()).length === 2);
+        assert.deepEqual(await order(), expected(true));
+        await set("thread-sort", "oldest");
+        assert.deepEqual(await order(), expected(false));
+        await set("thread-sort", "newest");
+        assert.deepEqual(await order(), expected(true));
+        await set("thread-filter", "local");
+        await until(() => desk.record(spec).preferences?.filter === "local");
+        await evaluate(`(() => {
+            const doc = ${doc}, text = doc.querySelector('#sec_8 p').firstChild;
+            const range = doc.createRange(); range.setStart(text, 0); range.setEnd(text, 10);
+            const s = ${win}.getSelection(); s.removeAllRanges(); s.addRange(range);
+            doc.dispatchEvent(new Event('selectionchange'));
+            document.getElementById('selection-comment').click();
+            document.getElementById('comment-body').value = 'Keep selected preferences';
+            document.getElementById('save-comment').click();
+        })()`);
+        await until(() => evaluate("document.getElementById('notice').textContent === 'Comment saved locally.'"));
+        const preferences = () => evaluate("[document.getElementById('thread-filter').value,document.getElementById('thread-sort').value,document.getElementById('list-view').getAttribute('aria-pressed')]");
+        assert.deepEqual(await preferences(), ["local", "newest", "true"]);
+        await rpc("Page.navigate", { url: server.url });
+        await until(async () => JSON.stringify(await preferences()) === JSON.stringify(["local", "newest", "true"]));
+        await until(() => evaluate("document.getElementById('comments').textContent.includes('Keep selected preferences')"));
+        assert.deepEqual(await order(), expected(true));
     });
     assert.deepEqual(exceptions, []);
 });

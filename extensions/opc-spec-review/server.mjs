@@ -46,6 +46,9 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/question": result = await workspace.createQuestion(input, instanceId); break;
                     case "api/request": result = workspace.readRequest(input.id); break;
                     case "api/decide": check(typeof input.accept === "boolean", "Expected accept flag."); result = await workspace.decide(input.id, input.accept); break;
+                    case "api/change-decide": check(typeof input.accept === "boolean", "Expected accept flag."); result = await workspace.review.decideChange(input); break;
+                    case "api/changes-plan": result = workspace.review.bulkPlan(input.spec); break;
+                    case "api/changes-apply": result = await workspace.review.applyAllChanges(input); break;
                     case "api/undo": result = await workspace.undo(); break;
                     case "api/operation": result = await workspace.agentOperation(input, instanceId); break;
                     case "api/review": result = await workspace.review.ruleSnapshot(input.spec); break;
@@ -56,6 +59,7 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/review-viewer": result = await workspace.review.github.viewer(); break;
                     case "api/thread-create": result = await workspace.review.saveDraft(input); break;
                     case "api/thread-update": result = await workspace.review.updateDraft(input); break;
+                    case "api/comment-preferences": result = await workspace.review.commentPreferences(input); break;
                     case "api/thread-rule": result = await workspace.review.markRule(input); break;
                     case "api/thread-reply": result = await workspace.review.reply(input); break;
                     case "api/thread-resolve": result = await workspace.review.resolve(input); break;
@@ -83,7 +87,7 @@ export async function startServer(workspace, spec, instanceId) {
                 file = await contained(path.join(workspace.root, "_work", "docs"), relative);
                 res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin");
             } else {
-                check(["", "index.html", "app.js", "review-ui.js", "style.css"].includes(route), "Not found.");
+                check(["", "index.html", "app.js", "review-ui.js", "tracked-ui.js", "style.css"].includes(route), "Not found.");
                 file = path.join(home, route || "index.html");
                 res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'");
             }

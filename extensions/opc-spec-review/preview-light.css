@@ -17,3 +17,7 @@ html, body {
 ::highlight(review-comments) { background: #fff0a8; color: inherit; }
 ::highlight(review-selection) { background: #c8dffc; color: inherit; }
 [data-review-current] { outline: 2px solid #1f65a9; outline-offset: 3px; }
+.tracked-mark { border-radius: 2px; cursor: pointer; }
+.tracked-mark del { color: #82071e !important; background: #ffebe9 !important; text-decoration: line-through; }
+.tracked-mark ins { color: #116329 !important; background: #dafbe1 !important; text-decoration: underline; }
+.tracked-mark.tracked-current, .tracked-mark:focus-visible { outline: 2px solid #0969da; outline-offset: 2px; }
