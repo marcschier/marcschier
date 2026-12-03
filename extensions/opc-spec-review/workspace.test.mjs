@@ -250,6 +250,77 @@ test("migrating v1 preserves its draft and undo state and the previous version's
     await assert.rejects(ReviewWorkspace.openStore(root, workspace.branch, workspace.send, workspace.specs, root), /corrupt review state/);
 });
 
+test("saved PR refresh accepts an exact-head branch alias without enabling link or writes", async t => {
+    const { workspace, file, content, refreshPreview, input } = await fixture(t, "isolated-review");
+    const { review: desk } = workspace, spec = "Demo", target = { repo: "upstream/spec", pr: 9 };
+    const live = { number: 9, node_id: "PR9", state: "open", html_url: "https://github.com/upstream/spec/pull/9",
+        head: { sha: "live-head", ref: "topic", repo: { full_name: "owner/spec" } },
+        base: { sha: "base-head", ref: "main", repo: { full_name: "upstream/spec" } } };
+    let origin = "owner/spec", head = live.head.sha, discussions = 0;
+    const command = workspace.command;
+    workspace.command = async (program, args) => {
+        if (program === "git" && args.join(" ") === "remote get-url origin") return `https://github.com/${origin}.git\n`;
+        if (program === "git" && args.join(" ") === "rev-parse HEAD") return `${head}\n`;
+        if (program === "git" && args.join(" ") === `show live-head:${file}`) return content;
+        return command(program, args);
+    };
+    workspace.api = async (endpoint, body) => {
+        assert.equal(endpoint, "repos/upstream/spec/pulls/9");
+        assert.equal(body, undefined, "Never write to GitHub from the alias");
+        return structuredClone(live);
+    };
+    desk.github.discussion = async pr => {
+        discussions++;
+        return { pr, threads: [{ id: "thread", rootId: 7, body: "Existing comment", replies: [], path: file, line: 3, side: "RIGHT" }],
+            conversation: [], reviews: [] };
+    };
+    const record = desk.record(spec);
+    record.pr = { repo: target.repo, number: target.pr, id: live.node_id, base: live.base.ref };
+    const view = await desk.refresh(spec);
+    assert.equal(view.stale, null);
+    assert.equal(view.pr.readOnly, true);
+    assert.equal(view.threads[0].placement.line, 3);
+    assert.equal(discussions, 1);
+    const revision = "live-head:base-head";
+    await assert.rejects(desk.link(spec, target), /head repository or branch/);
+    await assert.rejects(desk.submission(spec), /head repository or branch/);
+    await assert.rejects(desk.reply({ spec, key: "github:thread", body: "Reply", confirm: true, revision }), /head repository or branch/);
+    await assert.rejects(desk.resolve({ spec, key: "github:thread", resolved: true, confirm: true, revision }), /head repository or branch/);
+    const edit = await workspace.createEdit({ ...input, replacement: "rule" }, "panel");
+    await workspace.decide(edit.id, true);
+    await refreshPreview();
+    await assert.rejects(workspace.agentOperation({ kind: "publish", confirm: true }, "panel"), /head repository or branch/);
+
+    head = "another-commit";
+    assert.match((await desk.refresh(spec)).stale, /head.*checkout|checkout.*head/i);
+    head = live.head.sha;
+    origin = "different/spec";
+    assert.match((await desk.refresh(spec)).stale, /head repository or branch/);
+    origin = "owner/spec";
+    live.state = "closed";
+    delete live.head.repo;
+    assert.match((await desk.refresh(spec)).stale, /head repository or branch/);
+    live.state = "open";
+    live.head.repo = { full_name: origin };
+    live.base.ref = "different-base";
+    assert.match((await desk.refresh(spec)).stale, /identity or base branch changed/);
+    live.base.ref = "main";
+    live.node_id = "other-PR";
+    assert.match((await desk.refresh(spec)).stale, /identity or base branch changed/);
+    assert.equal(discussions, 1);
+
+    live.node_id = "PR9";
+    const discussion = desk.github.discussion;
+    desk.github.discussion = async pr => {
+        const result = await discussion(pr);
+        head = "another-commit";
+        return result;
+    };
+    const interrupted = await desk.refresh(spec);
+    assert.match(interrupted.stale, /exact live PR head/);
+    assert.equal(interrupted.threads[0].id, "thread", "A refresh invalidated mid-flight retains the last verified discussion");
+});
+
 test("slow GitHub refresh does not block saving and a transient failure keeps prior thread history", async t => {
     const { desk, make, pr, threads } = await reviewFixture(t);
     threads.push({ id: "known", body: "Existing comment", replies: [] });

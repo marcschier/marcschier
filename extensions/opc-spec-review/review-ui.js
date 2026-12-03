@@ -55,7 +55,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     let preferencesLoaded = false, revealed;
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
-    const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.stale && !snapshot.needsRefresh;
+    const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.pr.readOnly && !snapshot.stale && !snapshot.needsRefresh;
     const batchEligible = (thread, open) => !thread.resolved && (thread.local
         ? !thread.conversation && (!snapshot.pr || open) && ["draft", "staged"].includes(thread.state)
         : open && !!thread.rootId);
@@ -150,13 +150,15 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     function prInfo() {
         const pr = snapshot?.pr;
+        $("publish").disabled = !!pr?.readOnly;
         $("pr-unlinked").hidden = !!pr; $("pr-linked").hidden = !pr;
         $("comments-github").textContent = pr ? `PR #${pr.number}` : "Link a PR";
         const info = $("pr-info");
         info.replaceChildren();
         if (pr) info.append(link(`#${pr.number} ${pr.title}`, pr.url), element("p",
             snapshot.stale ? `GitHub refresh failed: ${snapshot.stale}. Showing last known state.` :
-                pr.state === "closed" ? "This PR is closed; its threads are read-only." : `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
+                pr.readOnly ? `Read-only checkout at ${pr.head.slice(0, 12)}. Use the PR branch to post, resolve threads, or publish source edits.` :
+                    pr.state === "closed" ? "This PR is closed; its threads are read-only." : `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
         else info.textContent = "Address local drafts without a PR, or link an open PR to share a review.";
     }
 

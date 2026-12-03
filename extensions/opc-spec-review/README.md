@@ -155,7 +155,11 @@ once. Editorial rules don't override normative requirements.
   reconcile the outcome, check the PR directly.
 - The adapter targets GitHub.com and your current `gh` account. Explicit upstream
   PR links are accepted only when the checkout's origin and branch match the PR's
-  head. Closed PRs are read-only. This extension does not edit the desktop app's
+  head. An already-linked PR can be refreshed from a differently named local
+  branch only if its origin matches the PR's head repository and its `HEAD`
+  exactly matches the live PR head. That checkout is read-only on GitHub:
+  use the PR branch to post, resolve threads, or publish source edits.
+  Closed PRs are read-only. This extension does not edit the desktop app's
   native pending-review draft or take over pending reviews made outside the canvas.
 - Bulk inline submission is **opt-in** (`OPC_REVIEW_ENABLE_BULK_SUBMIT=1` in the
   extension host environment). Enable it only for verification in an authorized

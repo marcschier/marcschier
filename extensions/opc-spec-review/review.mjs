@@ -463,9 +463,9 @@ export class ReviewDesk {
         });
     }
 
-    async live(record, open = true) {
+    async live(record, { open = true, readLinked = false } = {}) {
         check(record.pr, "Link an open pull request first. Your drafts are retained.");
-        const pr = await this.github.pull({ repo: record.pr.repo, pr: record.pr.number }, { open });
+        const pr = await this.github.pull({ repo: record.pr.repo, pr: record.pr.number }, { open, readLinked });
         check(prKey(pr) === prKey(record.pr) && pr.id === record.pr.id && pr.base === record.pr.base,
             "The linked PR identity or base branch changed. Open the correct review checkout.");
         return pr;
@@ -526,15 +526,17 @@ export class ReviewDesk {
         const generation = (this.refreshGeneration.get(spec) ?? 0) + 1;
         this.refreshGeneration.set(spec, generation);
         try {
-            const pr = await this.live(record, false);
+            const readOptions = { open: false, readLinked: true };
+            const pr = await this.live(record, readOptions);
             const discussion = await this.github.discussion(pr);
             await this.pin(pr, discussion.threads);
-            if (revision(await this.live(record, false)) !== revision(pr)) throw new Error("The PR changed during refresh. Try again.");
+            const latest = await this.live(record, readOptions);
+            check(revision(latest) === revision(pr) && latest.headRef === pr.headRef && latest.readOnly === pr.readOnly,
+                "The PR changed during refresh. Try again.");
             await this.ws.exclusive(async () => {
                 if (this.refreshGeneration.get(spec) !== generation) return;
-                const changed = this.reconcile(record, discussion);
-                if (changed) await this.ws.save();
-                this.remote.set(spec, { ...discussion, stale: null });
+                if (!latest.readOnly && this.reconcile(record, discussion)) await this.ws.save();
+                this.remote.set(spec, { ...discussion, pr: latest, stale: null });
             });
         } catch (error) {
             if (this.refreshGeneration.get(spec) === generation)
