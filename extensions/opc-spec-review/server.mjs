@@ -1,11 +1,25 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { check, contained, home } from "./workspace.mjs";
 
 const previewLightCss = await readFile(path.join(home, "preview-light.css"), "utf8");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".woff2": "font/woff2" };
+const exampleMime = { ".json": "application/json; charset=utf-8", ".jsonld": "application/ld+json; charset=utf-8" };
+
+async function publishedExample(workspace, relative) {
+    const [spec, folder, ...names] = relative.split("/");
+    check(folder === "examples" && names.length && [spec, ...names].every(name =>
+        name && !name.startsWith(".") && !/[\\:\u0000-\u001f]|[. ]$/.test(name)), "Unsupported preview resource.");
+    workspace.spec(spec);
+    const root = await realpath(workspace.root);
+    const published = path.join(root, "_work", "docs", spec, "examples", ...names);
+    const file = await contained(root, path.relative(root, published));
+    check(!path.relative(published, file), "Published example paths cannot follow redirects on disk.");
+    return file;
+}
+
 async function body(req) {
     check(req.headers["content-type"]?.startsWith("application/json"), "JSON content type required.");
     let size = 0;
@@ -80,18 +94,21 @@ export async function startServer(workspace, spec, instanceId) {
                 return;
             }
             check(req.method === "GET", "Method not allowed.");
-            let file;
+            let file, type;
             if (route.startsWith("render/")) {
                 const relative = route.slice("render/".length);
-                check(mime[path.extname(relative).toLowerCase()], "Unsupported preview resource.");
-                file = await contained(path.join(workspace.root, "_work", "docs"), relative);
+                const extension = path.extname(relative).toLowerCase();
+                type = exampleMime[extension] ?? mime[extension];
+                check(type, "Unsupported preview resource.");
+                file = exampleMime[extension] ? await publishedExample(workspace, relative) :
+                    await contained(path.join(workspace.root, "_work", "docs"), relative);
                 res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin");
             } else {
                 check(["", "index.html", "app.js", "review-ui.js", "tracked-ui.js", "style.css"].includes(route), "Not found.");
                 file = path.join(home, route || "index.html");
                 res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'");
             }
-            res.setHeader("Content-Type", mime[path.extname(file)]);
+            res.setHeader("Content-Type", type ?? mime[path.extname(file)]);
             if (route.startsWith("render/") && path.extname(file).toLowerCase() === ".html") {
                 const html = await readFile(file, "utf8");
                 const style = `<style id="review-preview-light">${previewLightCss}</style>`;

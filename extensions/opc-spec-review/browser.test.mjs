@@ -18,11 +18,15 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-browser-"));
     const profile = path.join(root, "browser");
     await mkdir(path.join(root, "source", "Demo"), { recursive: true });
-    await mkdir(path.join(root, "_work", "docs", "Demo"), { recursive: true });
+    await mkdir(path.join(root, "_work", "docs", "Demo", "examples"), { recursive: true });
+    await mkdir(path.join(root, "_work", "docs", "WoT-Binding", "examples"), { recursive: true });
+    await writeFile(path.join(root, "_work", "docs", "Demo", "examples", "pump.json"), '{"name":"<b>Pump</b>"}');
+    await writeFile(path.join(root, "_work", "docs", "WoT-Binding", "examples", "actions.jsonld"), '{"@id":"urn:demo"}');
     const source = Array.from({ length: 60 }, (_, i) => `## Section ${i} {#section-${i}}\n\nParagraph ${i} explains a requirement.\n`).join("\n");
     await writeFile(path.join(root, "source", "Demo", "spec.md"), source);
     await writeFile(path.join(root, "source", "Demo", "manifest.json"), "{}");
     const workspace = new ReviewWorkspace(root, "feature", async () => "test-message", [{ name: "Demo", number: "OPC TEST" }], path.join(root, "state.json"), { version: 1, requests: [], accepted: [] });
+    workspace.specs.push({ name: "WoT-Binding", number: "OPC TEST 2" });
     let renders = 0, failBuild = false;
     workspace.command = async (program, args) => {
         if (program === "git" && args[0] === "branch") return "feature\n";
@@ -44,7 +48,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         @media(prefers-color-scheme:dark){:root{--text:#e6e8eb;--muted:#a0a7af;--surface:#1c1f23;--surface-strong:#24282d;--accent:#6cb2f0}}
         body{margin:0;background:Canvas;color:var(--text)}section{height:320px;padding:12px;box-sizing:border-box}h2{margin:0}
         a{color:var(--accent)}pre{background:var(--surface)}th{background:var(--surface-strong)}.muted{color:var(--muted)}
-        </style></head><body data-render="${++renders}">${html}<pre id="code">code</pre><table><tr><th>Heading</th></tr></table><p class="muted">Note</p><input aria-label="Native control"></body></html>`);
+        </style></head><body data-render="${++renders}">${html}<pre id="code">code</pre><table><tr><th>Heading</th></tr></table><p class="muted">Note</p><input aria-label="Native control"><a id="local-example" href="examples/pump.json">Pump example</a><a id="sibling-example" href="../WoT-Binding/examples/actions.jsonld">Actions example</a><a id="unavailable-example" href="manifest.json">Not an example</a></body></html>`);
         await writeFile(path.join(root, "_work", "docs", "Demo", "test.stsmap.json"), JSON.stringify({ schema: 1, map }));
         return "Rendered fixture.";
     };
@@ -91,6 +95,22 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const win = "document.getElementById('document').contentWindow";
     const loaded = async count => until(() => evaluate(`${doc}?.body?.dataset.render === '${count}' && !document.getElementById('build').disabled`));
     await loaded(1);
+    await t.test("preview links open local example text without leaving the published document", async () => {
+        for (const [id, file, text] of [["local-example", "pump.json", '{"name":"<b>Pump</b>"}'],
+            ["sibling-example", "actions.jsonld", '{"@id":"urn:demo"}']]) {
+            await evaluate(`${doc}.getElementById('${id}').click()`);
+            try {
+                await until(() => evaluate(`document.getElementById('example-dialog').open && document.getElementById('example-title').textContent === ${JSON.stringify(file)}`));
+                assert.equal(await evaluate("document.getElementById('example-text').textContent"), text);
+                assert.equal(await evaluate("document.getElementById('example-text').childElementCount"), 0);
+                await evaluate("document.getElementById('example-close').click()");
+                assert.equal(await evaluate("document.getElementById('example-dialog').open"), false);
+            } finally { await evaluate("document.getElementById('example-dialog').close()"); }
+        }
+        await evaluate(`${doc}.getElementById('unavailable-example').click()`);
+        await until(() => evaluate("document.getElementById('notice').textContent.includes('not available in the local publication')"));
+        assert.equal(await evaluate(`${doc}.body.dataset.render`), "1");
+    });
     const panelSize = () => evaluate("document.getElementById('review-panel').getBoundingClientRect().width");
     const readerSize = () => evaluate("document.querySelector('.reader').getBoundingClientRect().width");
     const dragDivider = async delta => {

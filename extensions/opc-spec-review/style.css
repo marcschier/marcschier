@@ -96,6 +96,8 @@ blockquote { border-left: 3px solid var(--true-color-blue, #0969da); margin: 12p
 a { color: var(--true-color-blue, #0969da); }
 dialog { max-width: 480px; border: 1px solid var(--border-color-default, #d1d9e0); border-radius: 10px; padding: 22px; background: var(--background-color-default, #fff); color: inherit; }
 #confirm-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 56vh; overflow: auto; }
+#example-dialog { width: min(760px, 90vw); max-width: none; overflow-wrap: anywhere; }
+#example-text { white-space: pre-wrap; max-height: 60vh; overflow: auto; }
 .proposal-details:not(:empty) { max-height: 44vh; overflow: auto; overflow-wrap: anywhere; margin-bottom: 12px; }
 .proposal-details h3 { margin: 10px 0 4px; }
 .proposal-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -988,6 +988,40 @@ test("a PR directive creates a rule and a later reply revises the same number wi
     await desk.ws.undo();
     assert.equal((await readRules(root)).text, null, "Undo removes rules.md when the first batch created it");
 });
+test("the preview serves same-part JSON and sibling JSON-LD examples, not other JSON files", async t => {
+    const { workspace, root } = await fixture(t);
+    workspace.specs.push({ name: "WoT-Binding", main: "source/WoT-Binding/spec.md" });
+    const published = path.join(root, "_work", "docs");
+    const local = "examples/pump-operating-descriptor.json";
+    const sibling = "../WoT-Binding/examples/40-pubsub-actions.jsonld";
+    await mkdir(path.join(published, "Demo", "examples"));
+    await mkdir(path.join(published, "WoT-Binding", "examples"), { recursive: true });
+    await mkdir(path.join(published, "Unknown", "examples"), { recursive: true });
+    await writeFile(path.join(published, "Demo", local), '{"pump":"demo"}');
+    await writeFile(path.resolve(published, "Demo", sibling), '{"@id":"urn:demo"}');
+    await writeFile(path.join(published, "Demo", "manifest.json"), "{}");
+    await writeFile(path.join(published, "Demo", "examples", "notes.md"), "Not an example");
+    await writeFile(path.join(published, "Unknown", "examples", "sample.json"), "{}");
+    await symlink(path.join(published, "Demo"), path.join(published, "Demo", "examples", "alias"), "junction");
+
+    const server = await startServer(workspace, "Demo", "panel");
+    t.after(() => server.close());
+    const preview = new URL("render/Demo/index.html", server.url);
+    for (const [link, mime, body] of [[local, "application/json", { pump: "demo" }], [sibling, "application/ld+json", { "@id": "urn:demo" }]]) {
+        const response = await fetch(new URL(link, preview));
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.equal(response.headers.get("content-type"), `${mime}; charset=utf-8`);
+        assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+        assert.deepEqual(await response.json(), body);
+    }
+    for (const link of ["manifest.json", "examples/notes.md", "examples/alias/manifest.json",
+        "examples/%2e%2e%2fmanifest.json", "examples/%2e%2e%5cmanifest.json", "../../../state.json", "../Unknown/examples/sample.json"]) {
+        assert.equal((await fetch(new URL(link, preview))).status, 400, link);
+    }
+    const unauthenticated = new URL(`/render/Demo/${local}`, preview);
+    assert.equal((await fetch(unauthenticated)).status, 400);
+});
+
 test("loopback HTTP requires origin/token, serves actual publication assets with script sandbox", async t => {
     const { workspace } = await fixture(t);
     const server = await startServer(workspace, "Demo", "panel");

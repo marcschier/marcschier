@@ -218,6 +218,7 @@ frame.addEventListener("load", run(async () => {
     const doc = frame.contentDocument;
     if (!doc || !preview) return;
     renderedPreview = preview; renderedSpec = currentSpec;
+    let exampleRequest = 0;
     doc.addEventListener("click", run(async event => {
         const source = event.target.closest("a.src");
         if (source) {
@@ -231,8 +232,23 @@ frame.addEventListener("load", run(async () => {
         if (anchor && !anchor.getAttribute("href").startsWith("#")) {
             event.preventDefault();
             const href = anchor.getAttribute("href");
-            if (/^https?:\/\//i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
-            else notice("This link leaves the specification. Open the corresponding specification using the selector.");
+            if (/^https?:\/\//i.test(href)) {
+                window.open(href, "_blank", "noopener,noreferrer");
+                return;
+            }
+            const target = new URL(href, doc.URL);
+            if (!/^(?:[/\\]|[a-z][a-z\d+.-]*:)/i.test(href.trim()) && target.origin === location.origin &&
+                target.pathname.startsWith(`${base}render/`) && /\.json(?:ld)?$/i.test(target.pathname)) {
+                const request = ++exampleRequest;
+                const response = await fetch(target, { redirect: "error" });
+                if (frame.contentDocument !== doc || request !== exampleRequest) return;
+                if (!response.ok) throw new Error("This example is not available in the local publication. Check its link or rebuild the preview.");
+                const text = await response.text();
+                if (frame.contentDocument !== doc || request !== exampleRequest) return;
+                $("example-title").textContent = decodeURIComponent(target.pathname.split("/").at(-1));
+                $("example-text").textContent = text;
+                if (!$("example-dialog").open) $("example-dialog").showModal();
+            } else notice("This link leaves the specification. Open the corresponding specification using the selector.");
         }
     }));
     review.mount();
@@ -241,6 +257,7 @@ frame.addEventListener("load", run(async () => {
     tracked.mount(doc);
     restorePosition = null;
 }));
+$("example-close").addEventListener("click", () => $("example-dialog").close());
 async function requestEdit(manual) {
     if (!selected || selected.generated) throw new Error("Select authored Markdown first.");
     const instruction = manual ? "Manual source edit" : $("instruction").value.trim();
