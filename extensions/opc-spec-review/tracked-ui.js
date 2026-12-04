@@ -140,8 +140,9 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         panel.append(changeDetails(item));
         if (!item.error) {
             const actions = element("div", undefined, "inline");
-            const accept = button("Accept change", () => decide(item.id, true));
-            const reject = button("Reject change", () => decide(item.id, false));
+            const accept = button("Accept change", () => decide(item.id, true), item.wait ??
+                (item.stale ? "This suggestion no longer matches the source." : "Apply this suggestion to the local Markdown."));
+            const reject = button("Reject change", () => decide(item.id, false), "Discard this suggestion without changing the source.");
             accept.disabled = busy || !!item.stale || !!item.wait; reject.disabled = busy;
             actions.append(accept, reject);
             panel.append(actions);

@@ -55,6 +55,14 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     let preferencesLoaded = false, revealed;
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
+    const newCommentHelp = $("selection-comment").title;
+
+    function setAnchorTarget(id) {
+        editingAnchor = id;
+        const command = $("selection-comment");
+        command.textContent = id ? "Use selection as anchor" : "Comment on selection";
+        command.title = id ? "Move the existing comment's anchor to the current selection." : newCommentHelp;
+    }
     const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.pr.readOnly && !snapshot.stale && !snapshot.needsRefresh;
     const batchEligible = (thread, open) => !thread.resolved && (thread.local
         ? !thread.conversation && (!snapshot.pr || open) && ["draft", "staged"].includes(thread.state)
@@ -231,7 +239,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             if (range) (thread.key === active ? selected : ranges).push(range);
             else if (thread.key === active) node.setAttribute("data-review-current", "");
             if (thread.resolved) continue;
-            const marker = button(thread.key === active ? "◆" : "●", () => jump(thread.key, true));
+            const marker = button(thread.key === active ? "◆" : "●", () => jump(thread.key, true), "Open this comment in the review pane.");
             marker.className = "margin-mark";
             marker.setAttribute("aria-label", `Comment by ${thread.author ?? "you"}: ${thread.body.slice(0, 100)}`);
             if (thread.key === active) marker.setAttribute("aria-current", "true");
@@ -301,7 +309,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             const current = card.id === `thread-${key}`;
             card.classList.toggle("current", current);
             const show = card.querySelector(".thread-jump");
-            if (current) show?.setAttribute("aria-current", "true");
+            if (current && !show?.disabled) show?.setAttribute("aria-current", "true");
             else show?.removeAttribute("aria-current");
         }
         paint(threads);
@@ -423,12 +431,22 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             row.append(reply.url ? link(reply.author ?? "GitHub", reply.url) : element("p", reply.author, "meta"), element("p", reply.body, "body"));
             body.append(row);
         }
+        const showHelp = thread.placement ? "Jump to this comment's anchor in the rendered document." :
+            "This comment has no anchor in the current preview.";
+        const show = button("Show in document", () => jump(thread.key, false), showHelp);
+        show.className = "thread-jump";
+        show.disabled = !thread.placement;
+        const jumpControl = element("span", undefined, "thread-jump-control");
+        const icon = element("span", "↗", "thread-jump-icon");
+        icon.setAttribute("aria-hidden", "true");
+        show.replaceChildren(icon, element("span", "Show in document", "thread-jump-label"));
+        show.setAttribute("aria-label", "Show in document");
+        if (show.disabled) jumpControl.title = showHelp;
+        jumpControl.append(show);
+        actions.append(jumpControl);
         if (thread.placement) {
             card.classList.add("thread-anchored");
-            const show = button("Show in document", () => jump(thread.key, false));
-            show.className = "thread-jump";
             if (active === thread.key) show.setAttribute("aria-current", "true");
-            body.append(show);
             body.addEventListener("click", event => {
                 if (event.target.closest("button,a,input,label,textarea,select,summary")) return;
                 const text = window.getSelection();
@@ -442,35 +460,34 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         more.append(element("summary", "Thread actions"));
         const controls = element("div", undefined, "inline");
         more.append(controls); body.append(more);
-        if (batchEligible(thread, open)) controls.append(button("Ask Copilot to address...", () => address(false, [thread.key])));
+        if (batchEligible(thread, open)) controls.append(button("Ask Copilot to address...", () => address(false, [thread.key]), "Ask Copilot to propose an edit or reply for this comment."));
         if (thread.local && ["draft", "staged"].includes(thread.state) && !thread.noteWrite) controls.append(button("Re-anchor", () => {
-            editingAnchor = thread.root;
-            $("selection-comment").textContent = "Use selection as anchor";
+            setAnchorTarget(thread.root);
             notice("Select current text in the document, then choose Use selection as anchor.");
             frame.focus();
-        }));
+        }, "Attach this comment to a new selection in the document."));
         if (thread.local && !thread.conversation && ["draft", "staged"].includes(thread.state) && !thread.noteWrite) {
             if (!thread.resolved) controls.append(button(thread.state === "draft" ? "Stage draft" : "Unstage", async () => {
                 await call("thread-update", { action: thread.state === "draft" ? "stage" : "unstage", id: thread.root });
                 await update();
-            }));
+            }, thread.state === "draft" ? "Mark this draft for possible PR submission." : "Remove this comment from the staged review."));
             const edit = element("textarea"); edit.setAttribute("aria-label", "Edit comment text"); edit.hidden = true; edit.value = thread.body;
             const save = button("Save comment", async () => {
                 await call("thread-update", { action: "edit", id: thread.root, body: edit.value }); await update();
-            });
+            }, "Save the updated text of this local comment.");
             save.hidden = true;
-            controls.append(button("Edit comment", () => { edit.hidden = save.hidden = false; edit.focus(); }), button("Discard", async () => {
+            controls.append(button("Edit comment", () => { edit.hidden = save.hidden = false; edit.focus(); }, "Edit the text of this local comment."), button("Discard", async () => {
                 if (!await confirmAction("Discard local comment?", "This removes the draft and its local replies.")) return;
                 await call("thread-update", { action: "discard", id: thread.root }); await update();
-            }));
+            }, "Remove this local comment and its replies."));
             body.append(edit, save);
-            if (open && thread.state === "staged") controls.append(button("Post this inline comment...", () => submit(thread.root)));
+            if (open && thread.state === "staged") controls.append(button("Post this inline comment...", () => submit(thread.root), "Check placement and confirm posting this comment on the PR diff."));
             if (open) controls.append(button("Post as PR conversation note...", async () => {
                 const preview = await call("note-preview", { id: thread.root });
                 if (!await confirmAction("Post a conversation note?", `Post as ${preview.viewer} on PR #${preview.pr.number}. This is not inline.\n\n${preview.body}`)) return;
                 await call("note-post", { id: thread.root, viewer: preview.viewer, revision: rev(preview.pr), body: preview.body, confirm: true });
                 await loadRemote();
-            }));
+            }, "Review and confirm posting this as a PR conversation note instead of an inline comment."));
         }
         if (!thread.resolved && (thread.local || open && thread.rootId) && !snapshot.threadWrites[thread.id]) {
             const reply = element("textarea"); reply.rows = 2; reply.setAttribute("aria-label", `Reply to ${thread.author}`);
@@ -483,12 +500,12 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 await call("thread-reply", { key: thread.key, body: reply.value, viewer, confirm: !thread.local, revision: pr && rev(pr) });
                 replyInputs.delete(thread.key);
                 if (thread.local) await update(); else await loadRemote();
-            });
+            }, thread.local ? "Save this reply in the local draft thread." : "Review and confirm posting this reply on GitHub.");
             send.hidden = reply.hidden;
             actions.append(button("Reply", () => {
                 if (body.hidden) setCollapsed(false);
                 reply.hidden = send.hidden = false; replyInputs.set(thread.key, reply.value); reply.focus();
-            }));
+            }, "Open the reply editor for this thread."));
             body.append(reply, send);
         } else if (snapshot.threadWrites[thread.id]) body.append(element("p", "Prior reply is not verified. Refresh GitHub before posting another reply.", "hint"));
         if (thread.state !== "submitting" && (thread.local || open && (thread.resolved ? thread.canUnresolve : thread.canResolve))) {
@@ -509,7 +526,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                     render(true);
                     document.getElementById(card.id)?.querySelector(".thread-toggle")?.focus({ preventScroll: true });
                 } finally { resolve.disabled = false; }
-            });
+            }, `${action} this ${thread.local ? "local comment" : "GitHub review thread"}.`);
             actions.append(resolve);
         }
         for (const job of snapshot.batches) for (const item of job.items) {
@@ -634,10 +651,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (["complete", "applied"].includes(job.state) && editableProposal(item) && item.expanded) {
             const wait = job.items.some(ordinaryProposal);
             row.append(element("p", wait ? "Larger change: apply the ordinary proposals first." : "Larger change: review the edits and approve this proposal separately.", "hint"));
-            const apply = button("Review larger change...", () => applyEdits(job, new Set([item.id])));
+            const apply = button("Review larger change...", () => applyEdits(job, new Set([item.id])),
+                wait ? "Apply the ordinary proposals in this batch first." : "Review the full diff and confirm applying this larger change locally.");
             apply.disabled = wait;
             row.append(apply);
-            if (item.state === "rule" && !local && !wait) row.append(button("Review larger change and reply...", () => applyEdits(job, new Set([item.id]), true)));
+            if (item.state === "rule" && !local && !wait) row.append(button("Review larger change and reply...", () => applyEdits(job, new Set([item.id]), true), "Review the full diff and confirm applying the rule and replying to its thread."));
         }
         if (["complete", "applied"].includes(job.state) && ordinaryProposal(item)) {
             const isRule = item.state === "rule";
@@ -645,15 +663,15 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 const selected = selectedEdits(job);
                 if (value) selected.add(item.id); else selected.delete(item.id);
                 chosenEdits.set(job.id, selected);
-            }), button(isRule ? "Apply this rule locally..." : "Apply this edit locally...", () => applyEdits(job, new Set([item.id]))));
+            }), button(isRule ? "Apply this rule locally..." : "Apply this edit locally...", () => applyEdits(job, new Set([item.id])), "Review and confirm applying this proposal without posting a reply."));
         }
         if (item.localReply || item.publishedReply) row.append(element("p", item.publishedReply ? "Reply posted on PR" : "Reply saved locally", "meta"));
         if (item.publishedReply?.url) row.append(link("View reply", item.publishedReply.url));
         if (item.replyError || item.replyWrite && !item.publishedReply) row.append(element("p", item.replyError ?? "Reply outcome unknown; refresh GitHub.", "hint"));
         if (item.state === "blocked" || item.stale || item.state === "queued" && ["failed", "cancelled"].includes(job.state))
-            row.append(button("Request a new proposal...", () => address(false, [item.key])));
+            row.append(button("Request a new proposal...", () => address(false, [item.key]), "Ask Copilot to revisit this comment using the current source."));
         if (!local && pendingReply(item) &&
-            ["complete", "applied", "cancelled"].includes(job.state)) row.append(button("Review this reply...", () => replyDialog(job.id, item.id, row)));
+            ["complete", "applied", "cancelled"].includes(job.state)) row.append(button("Review this reply...", () => replyDialog(job.id, item.id, row), "Read this prepared reply before approving it."));
         return row;
     }
 
@@ -668,16 +686,16 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             const card = element("article", undefined, "card batch");
             card.append(element("h3", `${local ? "Address local drafts" : "Address comments"} · ${job.state}`), element("p", `${job.items.filter(item => item.state !== "queued").length} of ${job.items.length} outcomes`, "meta"));
             if (job.error) card.append(element("p", job.error, "hint"));
-            if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(true); }));
+            if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(true); }, "Stop collecting proposals for this batch."));
             if (["complete", "applied"].includes(job.state) && job.items.some(ordinaryProposal)) {
                 const hasRules = job.items.some(item => item.state === "rule" && ordinaryProposal(item));
-                if (hasRules && !local) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true)));
-                card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => applyEdits(job, selectedEdits(job))));
+                if (hasRules && !local) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true), "Confirm applying the selected proposals and replying with the saved rules."));
+                card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => applyEdits(job, selectedEdits(job)), "Review and confirm applying the selected proposals without posting replies."));
             }
             if (["complete", "applied"].includes(job.state) && job.items.some(item => item.expanded && editableProposal(item)))
                 card.append(element("p", "Review larger changes on their comments after applying the ordinary proposals.", "hint"));
             if (!local && ["complete", "applied", "cancelled"].includes(job.state) && job.items.some(pendingReply))
-                card.append(button("Review prepared replies...", () => replyDialog(job.id)));
+                card.append(button("Review prepared replies...", () => replyDialog(job.id), "Read and select prepared replies before approving them."));
             return card;
         }));
     }
@@ -709,7 +727,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             const result = await call("batch-reply", { id, entries, revision: rev(ready.pr), viewer: ready.viewer, confirm: true });
             section.remove(); await loadRemote();
             replyResult(result);
-        }), button("Cancel", () => section.remove()));
+        }, "Send the checked replies to their threads, or save them locally if there is no GitHub thread."),
+            button("Cancel", () => section.remove(), "Close reply review without sending anything."));
         origin.after(section);
         section.querySelector("textarea,button")?.focus();
     }
@@ -762,7 +781,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (!editingAnchor) { startComposer(selection); return; }
         if (!selection) throw new Error("Select a current passage to re-anchor.");
         await call("thread-update", { ...selection, id: editingAnchor, action: "reanchor" });
-        editingAnchor = null; $("selection-comment").textContent = "Comment on selection"; await update(true);
+        setAnchorTarget(null); await update(true);
     }
     function shortcut(event) {
         if (event.ctrlKey && event.altKey && event.key.toLowerCase() === "m") {
@@ -874,10 +893,9 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         clear() {
             closeSelectionMenu();
             preferencesLoaded = false; revealed = null;
-            selection = null; editingAnchor = null; active = null; snapshot = null; checked.clear(); signature = ""; conversationSignature = "";
+            selection = null; setAnchorTarget(null); active = null; snapshot = null; checked.clear(); signature = ""; conversationSignature = "";
             $("comment-composer").hidden = true; $("comment-body").value = ""; composerAnchor = null;
             replyInputs.clear(); questionInputs.clear(); chosenEdits.clear(); document.querySelector(".reply-review")?.remove();
-            $("selection-comment").textContent = "Comment on selection";
             $("new-comment").disabled = $("selection-comment").disabled = $("edit-selection").disabled = true;
         },
         mount() {

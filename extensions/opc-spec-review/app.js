@@ -128,7 +128,12 @@ function element(tag, text, className) {
     if (className) node.className = className;
     return node;
 }
-function button(text, action) { const node = element("button", text); node.addEventListener("click", run(action)); return node; }
+function button(text, action, help) {
+    const node = element("button", text);
+    if (help) node.title = help;
+    node.addEventListener("click", run(action));
+    return node;
+}
 function link(text, url) {
     const node = element("a", text);
     if (typeof url === "string" && url.startsWith("https://github.com/")) { node.href = url; node.target = "_blank"; node.rel = "noopener noreferrer"; }
@@ -312,13 +317,13 @@ function requestCard(item, inputs = new Map()) {
             await api("question", { parentId: item.id, instruction: followup.value.trim() });
             inputs.delete(item.id); followup.value = ""; await review.update(true); await refresh();
             notice("Follow-up queued with this selection and its discussion history.");
-        }));
+        }, "Ask a follow-up using this answer as context."));
         if (!item.generated) card.append(button("Request change from answer", async () => {
             if (!followup.value.trim()) throw new Error("Describe the change you want based on this answer.");
             await api("edit", { questionId: item.id, instruction: followup.value.trim() });
             inputs.delete(item.id); followup.value = ""; await review.update(true); await refresh();
             notice("Change requested. Its proposal will appear on the comment.");
-        }));
+        }, "Ask Copilot to propose a source edit based on this answer."));
         else card.append(element("p", "You can ask follow-ups about generated content. To change it, edit its owning manifest or model through the source workflow.", "hint"));
     }
     if (item.status === "proposed") {
@@ -330,11 +335,11 @@ function requestCard(item, inputs = new Map()) {
             notice("Accepted locally. Rebuilding the published preview...");
             currentSpec = item.spec; $("spec").value = currentSpec;
             await build();
-        }));
+        }, "Apply this proposal to the local Markdown without publishing it."));
     }
     const reject = async () => { await api("decide", { id: item.id, accept: false }); await review.update(true); await refresh(); };
-    if (item.kind === "edit" && ["queued", "proposed"].includes(item.status)) card.append(button("Reject", reject));
-    if (item.kind === "question" && item.status === "queued") card.append(button("Cancel question", reject));
+    if (item.kind === "edit" && ["queued", "proposed"].includes(item.status)) card.append(button("Reject", reject, "Discard this proposed edit without changing the source."));
+    if (item.kind === "question" && item.status === "queued") card.append(button("Cancel question", reject, "Stop waiting for an answer to this question."));
     if (item.status === "applying") card.append(element("p", "An interrupted save may have occurred. Undo accepted edit can recover it if no external edit intervened."));
     return card;
 }
@@ -361,8 +366,15 @@ const review = reviewUI({ $, api, run, element, button, link, confirmAction, not
     beforeRender: tracked.clear, afterRender: tracked.repaint, onSnapshot: tracked.update });
 document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
     tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
-    if (node.closest("details")) node.closest("details").open = false;
 }));
+const moreTools = document.querySelector(".overflow");
+moreTools.addEventListener("click", event => {
+    const command = event.target.closest("button");
+    if (!command || command.disabled) return;
+    const restoreFocus = command === document.activeElement;
+    moreTools.open = false;
+    if (restoreFocus) moreTools.querySelector("summary").focus();
+}, { capture: true });
 document.querySelectorAll("[data-close-drawer]").forEach(node => node.addEventListener("click", () => {
     const active = document.querySelector("[data-tab][aria-expanded=true]");
     tab(null);
@@ -374,7 +386,10 @@ $("edit-selection").addEventListener("click", run(async () => {
     await select(selection.element, selection.quote);
     (selected.generated ? $("instruction") : $("source")).focus();
 }));
-document.querySelectorAll("[data-instruction]").forEach(node => node.addEventListener("click", () => { $("instruction").value = node.dataset.instruction; }));
+document.querySelectorAll("[data-instruction]").forEach(node => {
+    node.title = `Use this prompt: ${node.dataset.instruction}`;
+    node.addEventListener("click", () => { $("instruction").value = node.dataset.instruction; });
+});
 $("build").addEventListener("click", run(async () => { await build(); await review.loadRemote(); }));
 $("spec").addEventListener("change", run(async () => {
     if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }

@@ -12,14 +12,14 @@
     <div class="brand"><h1>Specification review</h1><p id="repository">Connecting to this checkout...</p></div>
     <div class="toolbar" aria-label="Review commands">
       <label>Specification <select id="spec" aria-label="Specification"></select></label>
-      <button id="new-comment" class="primary" aria-keyshortcuts="Control+Alt+m" disabled>New comment</button>
-      <button id="pr-tools" aria-controls="pr-panel" aria-expanded="false">Pull request</button>
-      <button data-tab="drafts" aria-controls="tab-drafts" aria-expanded="false">Activity <span id="draft-count"></span></button>
-      <button id="apply-all-changes" disabled>Apply all changes...</button>
-      <details class="overflow"><summary>More tools</summary>
-        <div class="toolbar"><button id="build">Rebuild preview</button><button id="undo">Undo last edit</button>
-          <button data-tab="tools" aria-controls="tab-tools" aria-expanded="false">Diagnostics &amp; repository</button>
-          <button data-tab="help" aria-controls="tab-help" aria-expanded="false">Help</button></div>
+      <button id="new-comment" title="Start a local draft comment on the selected passage (Ctrl+Alt+M)." class="primary" aria-keyshortcuts="Control+Alt+m" disabled>New comment</button>
+      <button id="pr-tools" title="Show pull request status and actions." aria-controls="pr-panel" aria-expanded="false">Pull request</button>
+      <button data-tab="drafts" title="Review standalone drafts and repository operations." aria-controls="tab-drafts" aria-expanded="false">Activity <span id="draft-count"></span></button>
+      <button id="apply-all-changes" title="Review and confirm applying pending changes and resolving their comments." disabled>Apply all changes...</button>
+      <details class="overflow"><summary title="Show rebuild, undo, diagnostics, and help commands.">More tools</summary>
+        <div class="toolbar"><button id="build" title="Render the selected specification from the current local source.">Rebuild preview</button><button id="undo" title="Review and confirm undoing the last accepted canvas edit.">Undo last edit</button>
+          <button data-tab="tools" title="Show Publisher output and open another repository or PR." aria-controls="tab-tools" aria-expanded="false">Diagnostics &amp; repository</button>
+          <button data-tab="help" title="Open the canvas workflow guide." aria-controls="tab-help" aria-expanded="false">Help</button></div>
       </details>
     </div>
   </header>
@@ -28,10 +28,10 @@
     <section class="reader" aria-label="Published specification">
       <div class="reader-tools">
         <input id="find" type="search" placeholder="Find in specification" aria-label="Find text">
-        <button id="find-next">Find next</button>
-        <button id="selection-comment" aria-keyshortcuts="Control+Alt+m" disabled>Comment on selection</button>
-        <button data-tab="edit" aria-controls="tab-edit" aria-expanded="false" id="edit-selection" disabled>Edit or ask</button>
-        <button data-tab="tracked" aria-controls="tab-tracked" aria-expanded="false">Tracked changes <span id="tracked-count" class="badge" hidden></span></button>
+        <button id="find-next" title="Jump to the next match for the search text.">Find next</button>
+        <button id="selection-comment" title="Start a local draft comment on the selected passage (Ctrl+Alt+M)." aria-keyshortcuts="Control+Alt+m" disabled>Comment on selection</button>
+        <button data-tab="edit" title="Open the Markdown for this selection to edit it or ask a question." aria-controls="tab-edit" aria-expanded="false" id="edit-selection" disabled>Edit or ask</button>
+        <button data-tab="tracked" title="Show and review pending edits in the rendered document." aria-controls="tab-tracked" aria-expanded="false">Tracked changes <span id="tracked-count" class="badge" hidden></span></button>
         <span id="preview-status">No local preview</span>
       </div>
       <div id="welcome"><h2>Read the published layout</h2><p>The pinned OPC publisher renders clauses, tables, cross-references, and figures. Select text or focus a section to leave a comment.</p></div>
@@ -43,32 +43,32 @@
     <div id="panel-divider" role="separator" tabindex="0" aria-label="Resize comments pane" aria-orientation="vertical" aria-controls="review-panel" aria-valuemin="320" aria-valuemax="390" aria-valuenow="390" title="Drag or use Left and Right arrow keys"></div>
     <aside id="review-panel" aria-label="Review and comments">
       <section id="pr-panel" class="pane-section" hidden>
-        <div class="inline"><h2>Pull request</h2><button id="close-pr">Close</button></div>
+        <div class="inline"><h2>Pull request</h2><button id="close-pr" title="Close the pull request pane.">Close</button></div>
         <p id="pr-info" class="hint">Address local drafts without a PR, or link an open PR to share a review.</p>
         <div id="pr-unlinked">
           <label for="pr-target">Pull request URL (optional for discovery)</label>
           <input id="pr-target" type="url" placeholder="https://github.com/owner/repo/pull/42">
-          <div class="inline"><button id="link-pr">Link existing PR</button><button id="open-pr">Open draft PR</button><button id="keep-drafting">Keep drafting</button></div>
+          <div class="inline"><button id="link-pr" title="Link the current review to an existing GitHub pull request.">Link existing PR</button><button id="open-pr" title="Choose a base branch for a new draft pull request.">Open draft PR</button><button id="keep-drafting" title="Close this pane and keep reviewing locally.">Keep drafting</button></div>
           <div id="pr-create" hidden>
             <label for="pr-base">Base branch</label><input id="pr-base">
-            <button id="prepare-pr">Review commits</button>
+            <button id="prepare-pr" title="Check which commits the draft pull request would include.">Review commits</button>
           </div>
         </div>
-        <div class="inline"><span id="pr-linked" hidden><button id="refresh-comments">Refresh GitHub</button></span><button id="publish">Publish source edits...</button></div>
+        <div class="inline"><span id="pr-linked" hidden><button id="refresh-comments" title="Reload the discussion and verify pending GitHub actions.">Refresh GitHub</button></span><button id="publish" title="Review and confirm publishing accepted source edits to GitHub.">Publish source edits...</button></div>
       </section>
       <section class="pane-section" aria-labelledby="comments-heading">
-        <div class="comment-heading"><h2 id="comments-heading">Comments <span id="comment-count" class="badge" hidden></span></h2><button id="comments-github" aria-controls="pr-panel">PR status</button></div>
-        <div class="view-switch" aria-label="Comment view"><button id="context-view" aria-pressed="true">In context</button><button id="list-view" aria-pressed="false">All threads</button></div>
+        <div class="comment-heading"><h2 id="comments-heading">Comments <span id="comment-count" class="badge" hidden></span></h2><button id="comments-github" title="Show pull request status and actions." aria-controls="pr-panel">PR status</button></div>
+        <div class="view-switch" aria-label="Comment view"><button id="context-view" title="Show comments alongside their anchors in the rendered document." aria-pressed="true">In context</button><button id="list-view" title="List comments, including ones with no current anchor." aria-pressed="false">All threads</button></div>
         <div class="review-actions inline">
           <select id="thread-filter" aria-label="Filter comments" hidden><option value="all">All states</option><option value="open">Open</option><option value="resolved">Resolved</option><option value="local">Local</option></select>
           <select id="thread-sort" aria-label="Sort comments"><option value="occurrence">Document order</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
-          <button id="stage-review" hidden>Stage local drafts</button><button id="submit-review" hidden>Submit review...</button>
-          <button id="address-all" hidden>Address all open</button><button id="address-selected" hidden>Address selected</button>
+          <button id="stage-review" title="Mark open drafts for possible PR submission without posting them." hidden>Stage local drafts</button><button id="submit-review" title="Check placements and confirm posting eligible staged comments." hidden>Submit review...</button>
+          <button id="address-all" title="Ask Copilot to propose edits or replies for all eligible open comments." hidden>Address all open</button><button id="address-selected" title="Ask Copilot to propose edits or replies for the checked comments." hidden>Address selected</button>
         </div>
         <div id="comment-composer" class="card composer" hidden>
           <label for="comment-body">New comment</label><blockquote id="comment-quote" hidden></blockquote>
           <textarea id="comment-body" rows="3" maxlength="60000" placeholder="Write a comment"></textarea>
-          <div class="inline"><button id="save-comment" class="primary">Save draft</button><button id="cancel-comment">Cancel</button></div>
+          <div class="inline"><button id="save-comment" title="Save this comment locally without posting it (Ctrl+Enter)." class="primary">Save draft</button><button id="cancel-comment" title="Close the comment editor without saving.">Cancel</button></div>
           <p class="hint">Only you can see this draft. Ctrl+Enter saves locally.</p>
         </div>
         <div id="comments"><p class="empty">Select a passage and choose <strong>New comment</strong>. Drafts stay on this device until you submit them.</p></div>
@@ -76,35 +76,35 @@
         <div id="batches"></div>
       </section>
       <section id="tab-edit" class="tab drawer" hidden>
-        <div class="inline"><h2>Selected source</h2><button data-close-drawer>Close</button></div>
+        <div class="inline"><h2>Selected source</h2><button data-close-drawer title="Close the selected source pane.">Close</button></div>
         <p id="selection-meta" class="muted">Select rendered text, or click a source pencil.</p>
         <blockquote id="quote" hidden></blockquote>
         <label for="source">Markdown source <span id="selection-kind"></span></label>
         <textarea id="source" spellcheck="false" rows="10" placeholder="The mapped Markdown range appears here." disabled></textarea>
         <details id="rule-guidance" class="workflow" hidden><summary>Repository editorial rules</summary><pre id="rule-guidance-text"></pre></details>
-        <div class="inline"><select id="anchors" aria-label="Insert cross-reference"><option value="">Insert cross-reference...</option></select><button id="insert-anchor">Insert</button></div>
-        <button id="manual" disabled>Stage manual draft</button>
+        <div class="inline"><select id="anchors" aria-label="Insert cross-reference"><option value="">Insert cross-reference...</option></select><button id="insert-anchor" title="Insert a link to the selected source anchor in the Markdown editor.">Insert</button></div>
+        <button id="manual" title="Save the edited Markdown as a local proposal for review." disabled>Stage manual draft</button>
         <label for="instruction">Ask about this selection or request a rewrite</label>
         <textarea id="instruction" rows="3" placeholder="For example: clarify this requirement without changing its meaning."></textarea>
         <div class="chips"><button data-instruction="Explain this selection and its role in the specification.">Explain</button><button data-instruction="What is this? Explain the terminology.">What is this?</button><button data-instruction="Clarify this text without changing its normative meaning.">Clarify</button><button data-instruction="Make this text more concise, preserving all requirements and authoring syntax.">Shorten</button><button data-instruction="Review the normative wording and propose a clearer version; explain any change in meaning.">Normative wording</button></div>
-        <div class="inline"><button id="ask" disabled>Ask about selection</button><button id="rewrite" class="primary" disabled>Request rewrite</button></div>
+        <div class="inline"><button id="ask" title="Ask Copilot about this selection without changing it." disabled>Ask about selection</button><button id="rewrite" title="Ask Copilot to propose replacement Markdown for this selection." class="primary" disabled>Request rewrite</button></div>
       </section>
       <section id="tab-drafts" class="tab drawer" hidden>
-        <div class="inline"><h2>Activity and changes</h2><button data-close-drawer>Close</button></div>
+        <div class="inline"><h2>Activity and changes</h2><button data-close-drawer title="Close the activity pane.">Close</button></div>
         <p class="hint">Review standalone source drafts and repository operations here. Answers and replies appear on their comments.</p><div id="drafts"></div>
       </section>
       <section id="tab-tracked" class="tab drawer" hidden>
-        <div class="inline"><h2>Tracked changes</h2><button data-close-drawer>Close</button></div>
-        <div class="inline"><button id="tracked-prev">Previous</button><button id="tracked-next">Next</button><span id="tracked-position" aria-live="polite"></span></div>
+        <div class="inline"><h2>Tracked changes</h2><button data-close-drawer title="Close tracked changes and hide inline edit marks.">Close</button></div>
+        <div class="inline"><button id="tracked-prev" title="Go to the previous tracked suggestion.">Previous</button><button id="tracked-next" title="Go to the next tracked suggestion.">Next</button><span id="tracked-position" aria-live="polite"></span></div>
         <div id="tracked-change"></div>
       </section>
       <section id="tab-tools" class="tab drawer" hidden>
-        <div class="inline"><h2>Diagnostics and repository</h2><button data-close-drawer>Close</button></div>
-        <label for="target">Repository or PR URL</label><input id="target" placeholder="owner/repo or GitHub PR URL"><button id="open-target">Open in separate session</button>
+        <div class="inline"><h2>Diagnostics and repository</h2><button data-close-drawer title="Close the diagnostics and repository pane.">Close</button></div>
+        <label for="target">Repository or PR URL</label><input id="target" placeholder="owner/repo or GitHub PR URL"><button id="open-target" title="Open the entered repository or pull request without switching this checkout.">Open in separate session</button>
         <h3>Publisher diagnostics</h3><pre id="diagnostics">No build run yet.</pre>
       </section>
       <section id="tab-help" class="tab drawer" hidden aria-label="Workflow guide">
-        <div class="inline"><h2>Review workflow</h2><button data-close-drawer>Close</button></div>
+        <div class="inline"><h2>Review workflow</h2><button data-close-drawer title="Close the workflow guide.">Close</button></div>
         <details class="workflow" open><summary>Read and comment</summary><p>Right-click selected text and choose <strong>New comment</strong>, or press Ctrl+Alt+M. Ctrl+Enter saves a local draft. Use the chevron to collapse a comment to a one-line summary. Resolve collapses a thread and Unresolve expands it; for linked PR threads, confirm the update on GitHub. Click the comment body to jump to its text. Use All threads to see unplaced comments.</p></details>
         <details class="workflow"><summary>Link, stage, and submit</summary><p>After the first draft, link an existing open PR or explicitly open a draft PR. Stage local drafts and review their placement before submitting. Generated, stale, and out-of-diff selections stay local unless you explicitly post a PR conversation note. They never become fake inline threads.</p></details>
         <details class="workflow"><summary>Address comments and reply</summary><p>Use Address selected or Address all open on local drafts or linked review threads. Each draft reply and proposed edit appears on its comment. Apply edits individually or together. If an edit overlaps another comment's anchor, re-anchor that comment before requesting another proposal. Publishing edits and posting GitHub replies require separate approval.</p></details>
@@ -117,12 +117,12 @@
     </aside>
   </main>
   <div id="selection-menu" role="menu" aria-label="Selected text" hidden>
-    <button id="context-comment" role="menuitem">New comment</button>
+    <button id="context-comment" title="Start a local draft comment on the selected text." role="menuitem">New comment</button>
   </div>
   <div id="tracked-menu" class="inline" role="group" aria-label="Tracked change actions" hidden>
-    <button id="tracked-accept">Accept change</button><button id="tracked-reject">Reject change</button>
+    <button id="tracked-accept" title="Apply this suggestion to the local Markdown.">Accept change</button><button id="tracked-reject" title="Discard this suggestion without changing the source.">Reject change</button>
   </div>
-  <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">Confirm action</h2><p id="confirm-text"></p><div id="confirm-details" class="proposal-details"></div><div class="inline"><button id="confirm-cancel">Cancel</button><button id="confirm-yes" class="primary">Confirm</button></div></dialog>
-  <dialog id="example-dialog" aria-labelledby="example-title"><h2 id="example-title"></h2><pre id="example-text"></pre><button id="example-close" autofocus>Close</button></dialog>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">Confirm action</h2><p id="confirm-text"></p><div id="confirm-details" class="proposal-details"></div><div class="inline"><button id="confirm-cancel" title="Close without taking this action.">Cancel</button><button id="confirm-yes" title="Proceed with the action described above." class="primary">Confirm</button></div></dialog>
+  <dialog id="example-dialog" aria-labelledby="example-title"><h2 id="example-title"></h2><pre id="example-text"></pre><button id="example-close" title="Close the example and return to the document." autofocus>Close</button></dialog>
 </body>
 </html>

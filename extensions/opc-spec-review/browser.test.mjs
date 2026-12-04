@@ -241,7 +241,12 @@ test("rendered comments, reader position, and question-to-edit flow work through
     assert.equal(jumped.selected, "Second comment without waiting");
     assert.equal(jumped.quote, "Paragraph 8 explains a requirement.");
     assert(jumped.offset <= 2, "The selected text, not just its section, should be centered in the reader");
-    await evaluate("document.querySelector('[data-tab=help]').click()");
+    const tool = command => evaluate(`(() => {
+        const menu = document.querySelector('.overflow'); menu.open = true;
+        const button = menu.querySelector('${command}'); button.focus(); button.click();
+        return [menu.open, document.activeElement === menu.querySelector('summary')];
+    })()`);
+    assert.deepEqual(await tool("[data-tab=help]"), [false, true], "Opening Help closes More tools and restores focus");
     assert.equal(await evaluate("document.getElementById('tab-help').hidden"), false);
     assert.match(await evaluate("document.querySelector('#tab-help').textContent"), /!rule RULE-001/);
     await evaluate("document.querySelectorAll('#tab-help details').forEach(d=>d.open=true)");
@@ -253,7 +258,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await sleep(80);
     const before = await evaluate(`${win}.scrollY`);
     assert(before > 6000);
-    await evaluate("document.getElementById('build').click()");
+    assert.deepEqual(await tool("#build"), [false, true], "Rebuild closes More tools without waiting for the publisher");
     await loaded(2);
     assert.equal(await panelSize(), 590, "Tab switches and rebuilds must retain the chosen split");
     await checkLight();
@@ -320,7 +325,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await loaded(6);
     assert.match(await workspace.source("source/Demo/spec.md"), /Paragraph 20 states/);
     assert(Math.abs((await evaluate(`${win}.scrollY`)) - retained) <= 2, "Question-driven edit reset reading position");
-    await evaluate("document.getElementById('undo').click()");
+    assert.equal((await tool("#undo"))[0], false, "Undo closes More tools before confirmation");
     await until(() => evaluate("document.getElementById('confirm-dialog').open"));
     await evaluate("document.getElementById('confirm-yes').click()");
     await loaded(7);
@@ -364,8 +369,14 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await loaded(8);
         assert.equal(await workspace.source("source/Demo/spec.md"), beforeQuestion.replace("Paragraph 3 explains", "Example 3\nMore detail. explains"));
         const otherThread = `document.getElementById('thread-local:${other.id}')`;
+        assert.equal(await evaluate(`${otherThread}.querySelector('.thread-jump').disabled`), false);
         await evaluate(`${otherThread}.querySelector('.thread-jump').click()`);
         assert.equal(await evaluate(`${win}.CSS.highlights.get('review-selection').values().next().value.toString()`), "Paragraph 5");
+        assert.deepEqual(await evaluate(`(() => {
+            const button = ${draftThread}.querySelector('.thread-jump');
+            return [button.disabled, button.getAttribute('aria-label'), button.parentElement.title];
+        })()`), [true, "Show in document", "This comment has no anchor in the current preview."]);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('button')].filter(button => !button.title.trim()).map(button => button.textContent)"), []);
         assert.equal(record.pr, null);
         assert.equal(await evaluate("document.getElementById('batches').textContent.includes('Review prepared replies')"), false);
     });
@@ -439,9 +450,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
             fingerprint: workspace.previews.get(spec).fingerprint });
         const key = `local:${draft.id}`, card = `document.getElementById('thread-${key}')`;
         await until(() => evaluate(`!!${card}`));
-        assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('.thread-actions button')].map(button => button.textContent)`), ["Reply", "Resolve"]);
+        assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('.thread-actions button')].map(button => button.getAttribute('aria-label') ?? button.textContent)`), ["Show in document", "Reply", "Resolve"]);
         await evaluate(`${card}.querySelector('.thread-toggle').click()`);
         assert.equal(await collapsed(key), true);
+        assert.equal(await evaluate(`${card}.querySelector('.thread-jump').getBoundingClientRect().width > 0`), true, "Collapsed comments retain the jump control");
         assert.deepEqual(await evaluate(`(() => {
             const toggle = ${card}.querySelector('.thread-toggle'), summary = ${card}.querySelector('.thread-summary');
             return [toggle.getAttribute('aria-expanded'), getComputedStyle(summary).whiteSpace, getComputedStyle(summary).textOverflow,
@@ -498,7 +510,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await desk.link(spec); await desk.refresh(spec);
         await evaluate("document.getElementById('list-view').click()");
         await until(() => evaluate(`!!${card}`));
-        assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('.thread-actions button')].map(button => button.textContent)`), ["Reply", "Resolve"]);
+        assert.deepEqual(await evaluate(`[...${card}.querySelectorAll('.thread-actions button')].map(button => button.getAttribute('aria-label') ?? button.textContent)`), ["Show in document", "Reply", "Resolve"]);
         assert.equal(await evaluate(`[...document.getElementById('thread-github:read-only').querySelectorAll('.thread-actions button')].some(button => button.textContent === 'Resolve')`), false);
         const confirm = async accept => {
             await until(() => evaluate("document.getElementById('confirm-dialog').open"));
