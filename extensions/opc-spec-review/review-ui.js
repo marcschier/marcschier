@@ -65,7 +65,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.pr.readOnly && !snapshot.stale && !snapshot.needsRefresh;
     const batchEligible = (thread, open) => !thread.resolved && (thread.local
-        ? !thread.conversation && (!snapshot.pr || open) && ["draft", "staged"].includes(thread.state)
+        ? !thread.conversation && !thread.remote && ["draft", "staged"].includes(thread.state)
         : open && !!thread.rootId);
 
     function owner(node) {
@@ -163,11 +163,16 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("comments-github").textContent = pr ? `PR #${pr.number}` : "Link a PR";
         const info = $("pr-info");
         info.replaceChildren();
-        if (pr) info.append(link(`#${pr.number} ${pr.title}`, pr.url), element("p",
-            snapshot.stale ? `GitHub refresh failed: ${snapshot.stale}. Showing last known state.` :
-                pr.readOnly ? `Read-only checkout at ${pr.head.slice(0, 12)}. Use the PR branch to post, resolve threads, or publish source edits.` :
-                    pr.state === "closed" ? "This PR is closed; its threads are read-only." : `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
-        else info.textContent = "Address local drafts without a PR, or link an open PR to share a review.";
+        if (pr) {
+            const checkoutHead = pr.checkoutHead ?? pr.head;
+            const readOnlyHint = checkoutHead === pr.head
+                ? "Use the PR branch to post, resolve threads, or publish source edits."
+                : `PR head is ${pr.head.slice(0, 12)}. GitHub inline comments appear in All threads only until this checkout matches it.`;
+            info.append(link(`#${pr.number} ${pr.title}`, pr.url), element("p",
+                snapshot.stale ? `GitHub refresh failed: ${snapshot.stale}. Showing last known state.` :
+                    pr.readOnly ? `Read-only checkout at ${checkoutHead.slice(0, 12)}. ${readOnlyHint}` :
+                        pr.state === "closed" ? "This PR is closed; its threads are read-only." : `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
+        } else info.textContent = "Address local drafts without a PR, or link an open PR to share a review.";
     }
 
     function locate(anchor, thread) {
@@ -655,7 +660,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 wait ? "Apply the ordinary proposals in this batch first." : "Review the full diff and confirm applying this larger change locally.");
             apply.disabled = wait;
             row.append(apply);
-            if (item.state === "rule" && !local && !wait) row.append(button("Review larger change and reply...", () => applyEdits(job, new Set([item.id]), true), "Review the full diff and confirm applying the rule and replying to its thread."));
+            if (item.state === "rule" && !local && !wait && prOpen()) row.append(button("Review larger change and reply...", () => applyEdits(job, new Set([item.id]), true), "Review the full diff and confirm applying the rule and replying to its thread."));
         }
         if (["complete", "applied"].includes(job.state) && ordinaryProposal(item)) {
             const isRule = item.state === "rule";
@@ -670,13 +675,13 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (item.replyError || item.replyWrite && !item.publishedReply) row.append(element("p", item.replyError ?? "Reply outcome unknown; refresh GitHub.", "hint"));
         if (item.state === "blocked" || item.stale || item.state === "queued" && ["failed", "cancelled"].includes(job.state))
             row.append(button("Request a new proposal...", () => address(false, [item.key]), "Ask Copilot to revisit this comment using the current source."));
-        if (!local && pendingReply(item) &&
+        if (!local && prOpen() && pendingReply(item) &&
             ["complete", "applied", "cancelled"].includes(job.state)) row.append(button("Review this reply...", () => replyDialog(job.id, item.id, row), "Read this prepared reply before approving it."));
         return row;
     }
 
     function renderBatches() {
-        const data = JSON.stringify(snapshot.batches);
+        const open = prOpen(), data = JSON.stringify([open, snapshot.batches]);
         if (data === conversationSignature) return;
         conversationSignature = data;
         const container = $("batches");
@@ -689,12 +694,12 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(true); }, "Stop collecting proposals for this batch."));
             if (["complete", "applied"].includes(job.state) && job.items.some(ordinaryProposal)) {
                 const hasRules = job.items.some(item => item.state === "rule" && ordinaryProposal(item));
-                if (hasRules && !local) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true), "Confirm applying the selected proposals and replying with the saved rules."));
+                if (hasRules && !local && open) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true), "Confirm applying the selected proposals and replying with the saved rules."));
                 card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => applyEdits(job, selectedEdits(job)), "Review and confirm applying the selected proposals without posting replies."));
             }
             if (["complete", "applied"].includes(job.state) && job.items.some(item => item.expanded && editableProposal(item)))
                 card.append(element("p", "Review larger changes on their comments after applying the ordinary proposals.", "hint"));
-            if (!local && ["complete", "applied", "cancelled"].includes(job.state) && job.items.some(pendingReply))
+            if (!local && open && ["complete", "applied", "cancelled"].includes(job.state) && job.items.some(pendingReply))
                 card.append(button("Review prepared replies...", () => replyDialog(job.id), "Read and select prepared replies before approving them."));
             return card;
         }));
@@ -766,13 +771,14 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (value.stale) notice(`GitHub refresh failed: ${value.stale}. Local drafts are unchanged.`, true);
     }
     async function address(all, keys = [...checked]) {
-        const pr = snapshot.pr, open = prOpen();
-        if (pr && !open) throw new Error("Refresh the linked PR. It must be open to start a review batch.");
-        const scope = pr ? "comments" : "local drafts";
-        const count = all ? allThreads().filter(item => batchEligible(item, open)).length : keys.length;
+        const open = prOpen(), revision = open ? rev(snapshot.pr) : null;
+        const scope = open ? "comments" : "local drafts";
+        const count = allThreads().filter(item => batchEligible(item, open) && (all || keys.includes(item.key))).length;
+        if (!count || !all && count !== new Set(keys).size)
+            throw new Error("No matching open comments, or some selected comments are no longer eligible. Refresh or reopen the comment.");
         if (!await confirmAction(all ? "Address all open comments?" : "Address selected comments?",
             `Ask Copilot once to address ${all ? `eligible ${scope} for this specification (up to ${count})` : `${count} selected ${scope}`}. Marked rules include a document-wide review. Results are proposals only. Nothing is posted or published.`)) return;
-        await call("batch-start", { all, keys, revision: pr ? rev(pr) : null });
+        await call("batch-start", { all, keys, localOnly: !open, revision });
         checked.clear(); tab(null); await update(true);
         notice("Review batch queued. Proposals and draft replies will appear on the comments.");
     }

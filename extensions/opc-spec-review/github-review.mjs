@@ -36,7 +36,7 @@ export class GitHubReview {
         return reply.data;
     }
 
-    async pull(target, { open = true, readLinked = false } = {}) {
+    async pull(target, { open = true, allowBranchAlias = false } = {}) {
         const origin = await this.ws.github();
         if (!target) {
             const { pr } = await this.ws.prInfo();
@@ -53,14 +53,10 @@ export class GitHubReview {
         check(prKey(pr) === `${target.repo.toLowerCase()}#${target.pr}`, "GitHub returned a different PR.");
         const sameOrigin = pr.headRepo?.toLowerCase() === origin.toLowerCase();
         const sameBranch = pr.headRef === this.ws.branch;
-        const readOnlyAlias = readLinked && !open && sameOrigin && !sameBranch;
+        const readOnlyAlias = allowBranchAlias && sameOrigin && !sameBranch;
         check(readOnlyAlias || sameBranch && (sameOrigin || !open && pr.state !== "open" && !pr.headRepo),
             "This PR's head repository or branch does not match the checkout.");
-        if (readOnlyAlias) {
-            const head = (await this.ws.command("git", ["rev-parse", "HEAD"])).trim();
-            check(head && head === pr.head, "This checkout must be at the exact live PR head to refresh from a different branch.");
-            pr.readOnly = true;
-        }
+        if (readOnlyAlias) pr.readOnly = true;
         check(!open || pr.state === "open", "This PR is closed or merged. Its history remains available, but you cannot post from this review.");
         return pr;
     }

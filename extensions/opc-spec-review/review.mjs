@@ -439,14 +439,17 @@ export class ReviewDesk {
     }
 
     async discover(spec) {
-        const current = this.record(spec, false)?.pr;
-        return { pr: await this.github.pull(current ? { repo: current.repo, pr: current.number } : null, { open: false }) };
+        const record = this.record(spec, false);
+        const pr = record?.pr
+            ? await this.live(record, { open: false, allowBranchAlias: true })
+            : await this.github.pull(null, { open: false });
+        return { pr };
     }
 
     async link(spec, target) {
         return this.ws.exclusive(async () => {
             const record = this.record(spec);
-            const pr = await this.github.pull(target);
+            const pr = await this.github.pull(target, { allowBranchAlias: !!target });
             check(pr, "No matching open PR was found. Your comment drafts are unchanged.");
             check(!record.pr || prKey(record.pr) === prKey(pr), "These drafts are bound to a different PR. Open that review in its own checkout/session.");
             if (!record.pr) {
@@ -463,9 +466,9 @@ export class ReviewDesk {
         });
     }
 
-    async live(record, { open = true, readLinked = false } = {}) {
+    async live(record, { open = true, allowBranchAlias = false } = {}) {
         check(record.pr, "Link an open pull request first. Your drafts are retained.");
-        const pr = await this.github.pull({ repo: record.pr.repo, pr: record.pr.number }, { open, readLinked });
+        const pr = await this.github.pull({ repo: record.pr.repo, pr: record.pr.number }, { open, allowBranchAlias });
         check(prKey(pr) === prKey(record.pr) && pr.id === record.pr.id && pr.base === record.pr.base,
             "The linked PR identity or base branch changed. Open the correct review checkout.");
         return pr;
@@ -477,8 +480,8 @@ export class ReviewDesk {
         return pr;
     }
 
-    async pin(pr, threads) {
-        const workspaceHead = (await this.ws.command("git", ["rev-parse", "HEAD"])).trim();
+    async pin(pr, threads, workspaceHead) {
+        workspaceHead ??= await this.localHead();
         if (workspaceHead !== pr.head) return threads;
         const candidates = new Map();
         for (const thread of threads) {
@@ -526,17 +529,18 @@ export class ReviewDesk {
         const generation = (this.refreshGeneration.get(spec) ?? 0) + 1;
         this.refreshGeneration.set(spec, generation);
         try {
-            const readOptions = { open: false, readLinked: true };
+            const readOptions = { open: false, allowBranchAlias: true };
             const pr = await this.live(record, readOptions);
             const discussion = await this.github.discussion(pr);
-            await this.pin(pr, discussion.threads);
+            const checkoutHead = await this.localHead();
+            await this.pin(pr, discussion.threads, checkoutHead);
             const latest = await this.live(record, readOptions);
             check(revision(latest) === revision(pr) && latest.headRef === pr.headRef && latest.readOnly === pr.readOnly,
                 "The PR changed during refresh. Try again.");
             await this.ws.exclusive(async () => {
                 if (this.refreshGeneration.get(spec) !== generation) return;
                 if (!latest.readOnly && this.reconcile(record, discussion)) await this.ws.save();
-                this.remote.set(spec, { ...discussion, pr: latest, stale: null });
+                this.remote.set(spec, { ...discussion, pr: { ...latest, checkoutHead }, stale: null });
             });
         } catch (error) {
             if (this.refreshGeneration.get(spec) === generation)
@@ -763,7 +767,7 @@ export class ReviewDesk {
         const fresh = preview && preview.fingerprint === await this.ws.fingerprint(spec);
         const out = [];
         for (const draft of record.drafts) {
-            if (!openDraft(draft)) continue;
+            if (!openDraft(draft) || draft.remote) continue;
             const anchor = draft.anchor;
             out.push({ key: localKey(draft), body: draft.body, replies: draft.replies, quote: anchor.quote,
                 version: fingerprintThread(draft), source: fresh && anchor.start !== undefined ? this.projectedSource(anchor, preview) ?? null : null });
@@ -795,12 +799,12 @@ export class ReviewDesk {
         let message;
         const record = this.record(input.spec);
         check(input.all === true || Array.isArray(input.keys) && input.keys.length > 0, "Select open comments to address.");
-        const linked = Boolean(record.pr);
-        check(linked ? typeof input.revision === "string" : input.revision == null, "The linked PR changed. Refresh before starting a batch.");
-        const pr = linked ? await this.assertRevision(record, input.revision) : null;
+        const usePR = !!record.pr && input.localOnly !== true;
+        check(usePR ? typeof input.revision === "string" : input.revision == null, "The linked PR changed. Refresh before starting a batch.");
+        const pr = usePR ? await this.assertRevision(record, input.revision) : null;
         const threads = pr ? await this.github.threads(pr) : [];
         const batch = await this.ws.exclusive(async () => {
-            check(pr || !record.pr, "A PR was linked before this batch started. Refresh before retrying.");
+            check(input.localOnly === true || pr || !record.pr, "A PR was linked before this batch started. Refresh before retrying.");
             check(!record.batches.some(job => ["queued", "running", "applying", "recovery"].includes(job.state)), "A batch is already active or needs recovery.");
             const checkout = pr ? { revision: revision(pr) } : { revision: null, localHead: await this.localHead() };
             const registry = await readRules(this.ws.root);

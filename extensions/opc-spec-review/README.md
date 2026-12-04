@@ -154,12 +154,13 @@ once. Editorial rules don't override normative requirements.
   reconciles operation markers and account identities before it offers another
   write. It never posts an uncertain operation again automatically. If it cannot
   reconcile the outcome, check the PR directly.
-- The adapter targets GitHub.com and your current `gh` account. Explicit upstream
-  PR links are accepted only when the checkout's origin and branch match the PR's
-  head. An already-linked PR can be refreshed from a differently named local
-  branch only if its origin matches the PR's head repository and its `HEAD`
-  exactly matches the live PR head. That checkout is read-only on GitHub:
-  use the PR branch to post, resolve threads, or publish source edits.
+- The adapter targets GitHub.com and your current `gh` account. To link a PR,
+  the checkout's origin must match its head repository and local `HEAD` must
+  match the live PR head. If the local branch has a different name, use the
+  full PR URL. That checkout can read the discussion even after the PR head
+  moves, but inline comments appear in **All threads** without a document
+  anchor until the checkout matches. Local drafts can still be addressed in
+  their own batch. Use the PR branch to post, resolve threads, or publish edits.
   Closed PRs are read-only. This extension does not edit the desktop app's
   native pending-review draft or take over pending reviews made outside the canvas.
 - Bulk inline submission is **opt-in** (`OPC_REVIEW_ENABLE_BULK_SUBMIT=1` in the
