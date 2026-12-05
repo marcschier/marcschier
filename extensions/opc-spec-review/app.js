@@ -8,6 +8,15 @@ let state, preview, selected, draftsSignature = "", currentSpec, busy = false;
 let renderedPreview, renderedSpec, restorePosition;
 const readerPositions = new Map();
 const frame = $("document");
+const darkMode = $("dark-mode");
+function applyTheme() {
+    const theme = darkMode.checked ? "dark" : "light";
+    document.documentElement.dataset.reviewTheme = theme;
+    const root = frame.contentDocument?.documentElement;
+    if (root) root.dataset.reviewTheme = theme;
+}
+darkMode.addEventListener("change", applyTheme);
+applyTheme();
 const pending = new Set(["queued", "proposed", "applying"]);
 const layout = document.querySelector("main");
 const divider = $("panel-divider");
@@ -220,6 +229,7 @@ async function select(anchor, quote = "") {
     if (!selected.generated && !selected.exact && quote) notice("Formatted selection could not be mapped exactly. The complete mapped block is shown; Copilot will target the highlighted quote within it.");
 }
 frame.addEventListener("load", run(async () => {
+    applyTheme();
     const doc = frame.contentDocument;
     if (!doc || !preview) return;
     renderedPreview = preview; renderedSpec = currentSpec;

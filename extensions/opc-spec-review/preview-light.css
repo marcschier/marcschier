@@ -1,23 +1,26 @@
-/* Keep the publisher's light palette even when the host or OS prefers dark. */
+/* The canvas checkbox, not the host or OS preference, sets the publication palette. */
 :root {
     color-scheme: only light !important;
-    --text: #17191c !important;
-    --muted: #5c636b !important;
-    --rule: #d7dbe0 !important;
-    --rule-strong: #aeb5bd !important;
-    --accent: #0b5fa5 !important;
-    --surface: #f6f7f9 !important;
-    --surface-strong: #eceff2 !important;
+    --text: light-dark(#17191c, #e6e8eb) !important;
+    --muted: light-dark(#5c636b, #a0a7af) !important;
+    --rule: light-dark(#d7dbe0, #3d444d) !important;
+    --rule-strong: light-dark(#aeb5bd, #6e7681) !important;
+    --accent: light-dark(#0b5fa5, #6cb2f0) !important;
+    --surface: light-dark(#f6f7f9, #1c1f23) !important;
+    --surface-strong: light-dark(#eceff2, #24282d) !important;
+}
+:root[data-review-theme="dark"] {
+    color-scheme: only dark !important;
 }
 html, body {
-    color-scheme: only light !important;
-    background-color: #fff !important;
-    color: #17191c !important;
+    background-color: light-dark(#fff, #14171b) !important;
+    color: var(--text) !important;
 }
-::highlight(review-comments) { background: #fff0a8; color: inherit; }
-::highlight(review-selection) { background: #c8dffc; color: inherit; }
-[data-review-current] { outline: 2px solid #1f65a9; outline-offset: 3px; }
+body { color-scheme: inherit !important; }
+::highlight(review-comments) { background: light-dark(#fff0a8, #51421c); color: var(--text); }
+::highlight(review-selection) { background: light-dark(#c8dffc, #234b72); color: var(--text); }
+[data-review-current] { outline: 2px solid var(--accent); outline-offset: 3px; }
 .tracked-mark { border-radius: 2px; cursor: pointer; }
-.tracked-mark del { color: #82071e !important; background: #ffebe9 !important; text-decoration: line-through; }
-.tracked-mark ins { color: #116329 !important; background: #dafbe1 !important; text-decoration: underline; }
-.tracked-mark.tracked-current, .tracked-mark:focus-visible { outline: 2px solid #0969da; outline-offset: 2px; }
+.tracked-mark del { color: light-dark(#82071e, #ffa198) !important; background: light-dark(#ffebe9, #3d2025) !important; text-decoration: line-through; }
+.tracked-mark ins { color: light-dark(#116329, #7ce38b) !important; background: light-dark(#dafbe1, #173321) !important; text-decoration: underline; }
+.tracked-mark.tracked-current, .tracked-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

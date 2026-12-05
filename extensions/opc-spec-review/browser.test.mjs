@@ -172,12 +172,28 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const checkLight = async () => {
         const colors = await evaluate(`(() => { const d=${doc}, w=${win}; const css=s=>w.getComputedStyle(d.querySelector(s)); return { scheme:css('html').colorScheme, background:css('body').backgroundColor, text:css('body').color, code:css('pre').backgroundColor, table:css('th').backgroundColor, link:css('a').color, muted:css('.muted').color }; })()`);
         assert.deepEqual(colors, { scheme: "light only", background: "rgb(255, 255, 255)", text: "rgb(23, 25, 28)", code: "rgb(246, 247, 249)", table: "rgb(236, 239, 242)", link: "rgb(11, 95, 165)", muted: "rgb(92, 99, 107)" });
-        assert.equal(await evaluate("getComputedStyle(document.body).backgroundColor"), "rgb(16, 16, 16)", "Host controls should retain their own theme");
+        assert.equal(await evaluate("getComputedStyle(document.body).backgroundColor"), "rgb(255, 255, 255)", "The unchecked checkbox keeps the canvas light");
     };
+    const checkDark = async () => {
+        const colors = await evaluate(`(() => {
+            const css = s => ${win}.getComputedStyle(${doc}.querySelector(s));
+            return [getComputedStyle(document.body).backgroundColor, getComputedStyle(document.getElementById('find')).color,
+                css('html').colorScheme, css('body').backgroundColor, css('body').color,
+                css('pre').backgroundColor, css('th').backgroundColor, css('a').color];
+        })()`);
+        assert.deepEqual(colors, ["rgb(13, 17, 23)", "rgb(230, 237, 243)", "dark only", "rgb(20, 23, 27)", "rgb(230, 232, 235)",
+            "rgb(28, 31, 35)", "rgb(36, 40, 45)", "rgb(108, 178, 240)"]);
+    };
+    const toggleTheme = () => evaluate("document.getElementById('dark-mode').click()");
+    assert.equal(await evaluate("document.getElementById('dark-mode').checked"), false);
     await checkLight();
     await rpc("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
-    await checkLight();
+    await toggleTheme();
+    await checkDark();
+    assert.equal(await evaluate(`${doc}.body.dataset.render`), "1", "Changing the theme must not reload the preview");
+    await toggleTheme();
     await rpc("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+    await checkLight();
     await evaluate(`(() => {
         const doc = ${doc}, text = doc.querySelector('#sec_0 p').firstChild;
         const range = doc.createRange(); range.setStart(text, 0); range.setEnd(text, 11);
@@ -258,9 +274,12 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await sleep(80);
     const before = await evaluate(`${win}.scrollY`);
     assert(before > 6000);
+    await toggleTheme();
     assert.deepEqual(await tool("#build"), [false, true], "Rebuild closes More tools without waiting for the publisher");
     await loaded(2);
     assert.equal(await panelSize(), 590, "Tab switches and rebuilds must retain the chosen split");
+    await checkDark();
+    await toggleTheme();
     await checkLight();
     await sleep(100);
     assert(Math.abs((await evaluate(`${win}.scrollY`)) - before) <= 2, `Build preview reset scroll: before=${before}, after=${await evaluate(`${win}.scrollY`)}`);

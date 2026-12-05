@@ -182,7 +182,10 @@ The page uses the pinned publisher's HTML, tables, figures, numbering and links.
 Relative links to published `.json` and `.jsonld` files in a specification's
 `examples/` directory open as text in the canvas, including links to sibling
 specifications. Rebuild the preview if the publication is missing an example.
-The iframe keeps the light publication palette without modifying generated output.
+Use **Dark mode** in the toolbar to switch the canvas and rendered preview to
+dark mode. Uncheck it for light mode regardless of the host or system theme.
+Switching modes does not rebuild the preview or modify generated output, and
+figures retain their original colors.
 It blocks scripts and remote assets; GitHub credentials stay with the local CLI
 and never reach the browser. The loopback server requires its per-panel token for
 writes. Nothing is sent to Copilot or GitHub merely by selecting and saving a comment.
