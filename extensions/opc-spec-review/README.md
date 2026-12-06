@@ -91,8 +91,10 @@ Open **Tracked changes** to review pending edits from comments, rewrite
 requests, or a review agent. Mapped wording changes show deletions struck
 through and additions highlighted in the rendered document. Use **Previous**
 and **Next**, or right-click an inline change, to accept or reject it. When a
-change cannot be shown safely inline (for example a heading, table, or linked
-file), the canvas shows the source diff and asks before applying the group.
+change cannot be shown safely inline (for example a heading, formatted block,
+or linked file), the canvas shows a separate source diff beside its mapped
+location and asks before applying the group. Changes without a mapped location
+remain in the Tracked changes pane.
 Accept writes locally; reject leaves the source untouched. Overlapping or
 stale changes must be proposed again against current content.
 

@@ -4,7 +4,7 @@ import { readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { check, contained, home } from "./workspace.mjs";
 
-const previewLightCss = await readFile(path.join(home, "preview-light.css"), "utf8");
+const previewCssPath = path.join(home, "preview-light.css");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".woff2": "font/woff2" };
 const exampleMime = { ".json": "application/json; charset=utf-8", ".jsonld": "application/ld+json; charset=utf-8" };
 
@@ -110,8 +110,8 @@ export async function startServer(workspace, spec, instanceId) {
             }
             res.setHeader("Content-Type", type ?? mime[path.extname(file)]);
             if (route.startsWith("render/") && path.extname(file).toLowerCase() === ".html") {
-                const html = await readFile(file, "utf8");
-                const style = `<style id="review-preview-light">${previewLightCss}</style>`;
+                const [html, css] = await Promise.all([readFile(file, "utf8"), readFile(previewCssPath, "utf8")]);
+                const style = `<style id="review-preview-light">${css}</style>`;
                 // Apply before first paint, without changing generated files or enabling scripts.
                 res.end(/<\/head\s*>/i.test(html) ? html.replace(/<\/head\s*>/i, `${style}</head>`) : style + html);
             } else res.end(await readFile(file));

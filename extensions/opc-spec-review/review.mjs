@@ -180,7 +180,7 @@ export class ReviewDesk {
 
     changeSummary(preview, source, edits, expanded, info = {}) {
         let anchor;
-        if (!expanded && source && preview) {
+        if (source && preview) {
             const span = location => (location.endLine ?? location.line) - location.line;
             const candidates = Object.entries(preview.map).filter(([, location]) => !location.generated &&
                 location.file === source.file && location.line <= source.line && (location.endLine ?? location.line) >= source.endLine)
@@ -213,7 +213,8 @@ export class ReviewDesk {
                 const source = stored.target.source, edits = item.edits ?? [{ ...source, replacement: item.replacement }];
                 const expanded = item.expanded || item.state !== "edit";
                 const diffs = item.proposedRule ? [{ file: rulesFile, original: item.ruleRequest.previous ?? "", replacement: item.proposedRule }, ...edits] : edits;
-                changes.push(this.changeSummary(preview, !expanded && this.projectedSource(source, preview), diffs, expanded,
+                const placement = this.projectedSource(source, preview) ?? (preview && edits[0] && this.projectedDocumentEdit(edits[0], preview));
+                changes.push(this.changeSummary(preview, placement, diffs, expanded,
                     { id: item.id, batchId: batch.id, body: item.body, stale: item.stale, rule: !!stored.rule,
                         wait: item.expanded && ordinary ? "Apply or reject the ordinary proposals in this batch first." : undefined }));
             }

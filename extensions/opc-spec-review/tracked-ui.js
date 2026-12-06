@@ -12,6 +12,7 @@ function changedText(before, after) {
 
 export function trackedUI({ $, api, run, element, button, notice, frame, diff, confirmAction, rebuild, refresh, ready, getSpec }) {
     let changes = [], overlay = new Map(), marks = new Map(), current, visible = false, menuChange, busy = false;
+    const callouts = new Set();
     let signature = "", fingerprint;
 
     function clearMarks() {
@@ -19,27 +20,59 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
             if (wrapper.isConnected) wrapper.replaceWith(node);
             if (node.data !== text) node.data = text;
         }
+        for (const card of callouts) card.remove();
+        callouts.clear();
         overlay = new Map();
         marks = new Map();
     }
 
     function locate(doc, item) {
-        const edit = item.edits[0];
         const block = doc.getElementById(item.anchor);
-        if (!block || !edit || !plainWording(edit.original) || !plainWording(edit.replacement)) return null;
+        const edit = item.edits[0];
+        if (!block || !edit || item.complex || !plainWording(edit.original) || !plainWording(edit.replacement)) return null;
+        const { original, replacement } = edit;
         const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
         let found;
         for (let node; (node = walker.nextNode());) {
             if (node.parentElement.closest(".src,nav,script,style")) continue;
-            const start = node.data.indexOf(edit.original);
+            const start = node.data.indexOf(original);
             if (start < 0) continue;
-            if (found || start !== node.data.lastIndexOf(edit.original)) return null;
+            if (found || start !== node.data.lastIndexOf(original)) return null;
             found = { node, start };
         }
         if (!found || found.node.parentElement.closest("h1,h2,h3,h4,h5,h6,a,table,figure,pre,code,svg,math")) return null;
-        const change = changedText(edit.original, edit.replacement);
+        const change = changedText(original, replacement);
         return { id: item.id, node: found.node, start: found.start + change.start,
             end: found.start + change.start + change.before.length, before: change.before, after: change.after };
+    }
+
+    function addCallout(doc, item) {
+        const block = doc.getElementById(item.anchor);
+        if (!block) return;
+        const target = block.closest("table,figure,ul,ol,dl,pre") ?? block;
+        if (target === doc.body || !doc.body.contains(target)) return;
+        const card = doc.createElement("div");
+        card.className = "tracked-mark tracked-callout";
+        card.dataset.changeId = item.id;
+        card.tabIndex = 0;
+        const label = doc.createElement("strong");
+        label.textContent = "Proposed source diff";
+        card.append(label);
+        for (const { file, original, replacement } of item.edits) {
+            const heading = doc.createElement("div");
+            heading.textContent = file;
+            const parts = item.complex ? { before: original, after: replacement } : changedText(original, replacement);
+            card.append(heading);
+            for (const [tag, text] of [["del", parts.before], ["ins", parts.after]]) {
+                if (!text) continue;
+                const line = doc.createElement(tag);
+                line.textContent = text;
+                card.append(line);
+            }
+        }
+        target.before(card);
+        callouts.add(card);
+        marks.set(item.id, card);
     }
 
     function paint() {
@@ -81,6 +114,9 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
             node.replaceWith(wrapper);
             overlay.set(node, { wrapper, text });
         }
+        for (const item of changes) {
+            if (item.anchor && !item.stale && !item.error && !marks.has(item.id)) addCallout(doc, item);
+        }
     }
 
     function hideMenu() {
@@ -111,7 +147,7 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         hideMenu();
         render();
         try {
-            if (accept && !marks.has(id) && !await confirmAction("Accept this tracked change?",
+            if (accept && (!marks.has(id) || callouts.has(marks.get(id))) && !await confirmAction("Accept this tracked change?",
                 `${item.body}\n\nApply the displayed changes together locally? Nothing is posted or published.`, changeDetails(item))) return;
             await api("change-decide", { id, batchId: item.batchId, accept });
             if (accept) await rebuild();
@@ -137,6 +173,7 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         if (item.error) panel.append(element("p", item.error, "hint"));
         if (item.wait) panel.append(element("p", item.wait, "hint"));
         if (item.stale) panel.append(element("p", "Source changed. Reject this suggestion and request a new one.", "hint"));
+        else if (!item.error && !marks.has(item.id)) panel.append(element("p", "This change has no location in the current rendered preview. Review the source diff here.", "hint"));
         panel.append(changeDetails(item));
         if (!item.error) {
             const actions = element("div", undefined, "inline");

@@ -22,7 +22,8 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await mkdir(path.join(root, "_work", "docs", "WoT-Binding", "examples"), { recursive: true });
     await writeFile(path.join(root, "_work", "docs", "Demo", "examples", "pump.json"), '{"name":"<b>Pump</b>"}');
     await writeFile(path.join(root, "_work", "docs", "WoT-Binding", "examples", "actions.jsonld"), '{"@id":"urn:demo"}');
-    const source = Array.from({ length: 60 }, (_, i) => `## Section ${i} {#section-${i}}\n\nParagraph ${i} explains a requirement.\n`).join("\n");
+    const source = Array.from({ length: 60 }, (_, i) =>
+        `## Section ${i} {#section-${i}}\n\nParagraph ${i} explains a ${i === 13 ? "**requirement**" : "requirement"}.\n`).join("\n");
     await writeFile(path.join(root, "source", "Demo", "spec.md"), source);
     await writeFile(path.join(root, "source", "Demo", "manifest.json"), "{}");
     const workspace = new ReviewWorkspace(root, "feature", async () => "test-message", [{ name: "Demo", number: "OPC TEST" }], path.join(root, "state.json"), { version: 1, requests: [], accepted: [] });
@@ -41,14 +42,15 @@ test("rendered comments, reader position, and question-to-edit flow work through
             map[`sec_${i}`] = { file: "source/Demo/spec.md", line, endLine: line + value.trimEnd().split("\n").length - 1, generated: false };
             line += value.split("\n").length - 1;
             const title = value.split("\n")[0].replace(/^## /, "").replace(/ \{#.*$/, "");
-            return `<section id="sec_${i}"><h2>${title}<a class="src" data-src="source/Demo/spec.md" data-line="${map[`sec_${i}`].line}" href="#">Edit</a></h2><p>${value.split("\n")[2]}</p></section>`;
+            const paragraph = value.split("\n")[2].replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+            return `<section id="sec_${i}"><h2>${title}<a class="src" data-src="source/Demo/spec.md" data-line="${map[`sec_${i}`].line}" href="#">Edit</a></h2><p>${paragraph}</p></section>`;
         }).join("");
         await writeFile(path.join(root, "_work", "docs", "Demo", "index.html"), `<!doctype html><html><head><style>
-        :root{color-scheme:light dark;--text:#17191c;--muted:#5c636b;--surface:#f6f7f9;--surface-strong:#eceff2;--accent:#0b5fa5}
-        @media(prefers-color-scheme:dark){:root{--text:#e6e8eb;--muted:#a0a7af;--surface:#1c1f23;--surface-strong:#24282d;--accent:#6cb2f0}}
+        :root{color-scheme:light dark;--text:#17191c;--muted:#5c636b;--surface:#f6f7f9;--surface-strong:#eceff2;--accent:#0b5fa5;--figure-page:transparent;--ins-soft:#e3f3ea}
+        @media(prefers-color-scheme:dark){:root{--text:#e6e8eb;--muted:#a0a7af;--surface:#1c1f23;--surface-strong:#24282d;--accent:#6cb2f0;--figure-page:#fff;--ins-soft:#14291e}}
         body{margin:0;background:Canvas;color:var(--text)}section{height:320px;padding:12px;box-sizing:border-box}h2{margin:0}
-        a{color:var(--accent)}pre{background:var(--surface)}th{background:var(--surface-strong)}.muted{color:var(--muted)}
-        </style></head><body data-render="${++renders}">${html}<pre id="code">code</pre><table><tr><th>Heading</th></tr></table><p class="muted">Note</p><input aria-label="Native control"><a id="local-example" href="examples/pump.json">Pump example</a><a id="sibling-example" href="../WoT-Binding/examples/actions.jsonld">Actions example</a><a id="unavailable-example" href="manifest.json">Not an example</a></body></html>`);
+        a{color:var(--accent)}pre{background:var(--surface)}th{background:var(--surface-strong)}.muted{color:var(--muted)}.figure-image{background:var(--figure-page)}ins{background:var(--ins-soft)}
+        </style></head><body data-render="${++renders}">${html}<pre id="code">code</pre><table><tr><th>Heading</th></tr></table><p class="muted">Note</p><figure class="figure-image"><figcaption>Figure</figcaption></figure><ins id="publisher-insertion">Publisher redline</ins><input aria-label="Native control"><a id="local-example" href="examples/pump.json">Pump example</a><a id="sibling-example" href="../WoT-Binding/examples/actions.jsonld">Actions example</a><a id="unavailable-example" href="manifest.json">Not an example</a></body></html>`);
         await writeFile(path.join(root, "_work", "docs", "Demo", "test.stsmap.json"), JSON.stringify({ schema: 1, map }));
         return "Rendered fixture.";
     };
@@ -172,6 +174,8 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const checkLight = async () => {
         const colors = await evaluate(`(() => { const d=${doc}, w=${win}; const css=s=>w.getComputedStyle(d.querySelector(s)); return { scheme:css('html').colorScheme, background:css('body').backgroundColor, text:css('body').color, code:css('pre').backgroundColor, table:css('th').backgroundColor, link:css('a').color, muted:css('.muted').color }; })()`);
         assert.deepEqual(colors, { scheme: "light only", background: "rgb(255, 255, 255)", text: "rgb(23, 25, 28)", code: "rgb(246, 247, 249)", table: "rgb(236, 239, 242)", link: "rgb(11, 95, 165)", muted: "rgb(92, 99, 107)" });
+        assert.deepEqual(await evaluate(`['#publisher-insertion', '.figure-image'].map(s => ${win}.getComputedStyle(${doc}.querySelector(s)).backgroundColor)`),
+            ["rgb(227, 243, 234)", "rgba(0, 0, 0, 0)"]);
         assert.equal(await evaluate("getComputedStyle(document.body).backgroundColor"), "rgb(255, 255, 255)", "The unchecked checkbox keeps the canvas light");
     };
     const checkDark = async () => {
@@ -179,10 +183,11 @@ test("rendered comments, reader position, and question-to-edit flow work through
             const css = s => ${win}.getComputedStyle(${doc}.querySelector(s));
             return [getComputedStyle(document.body).backgroundColor, getComputedStyle(document.getElementById('find')).color,
                 css('html').colorScheme, css('body').backgroundColor, css('body').color,
-                css('pre').backgroundColor, css('th').backgroundColor, css('a').color];
+                css('pre').backgroundColor, css('th').backgroundColor, css('a').color,
+                css('#publisher-insertion').backgroundColor, css('.figure-image').backgroundColor];
         })()`);
         assert.deepEqual(colors, ["rgb(13, 17, 23)", "rgb(230, 237, 243)", "dark only", "rgb(20, 23, 27)", "rgb(230, 232, 235)",
-            "rgb(28, 31, 35)", "rgb(36, 40, 45)", "rgb(108, 178, 240)"]);
+            "rgb(28, 31, 35)", "rgb(36, 40, 45)", "rgb(108, 178, 240)", "rgb(20, 41, 30)", "rgb(255, 255, 255)"]);
     };
     const toggleTheme = () => evaluate("document.getElementById('dark-mode').click()");
     assert.equal(await evaluate("document.getElementById('dark-mode').checked"), false);
@@ -597,7 +602,8 @@ test("rendered comments, reader position, and question-to-edit flow work through
                 file: guide, before: "#scope-overview", after: "#related-scope", relatedReason: "Update the implementer guide link.",
             }] });
         await until(() => evaluate("document.getElementById('tracked-change').textContent.includes('Rename the section')"));
-        assert.equal(await evaluate(`!!${block(grouped.id)}`), false);
+        assert.equal(await evaluate(`${block(grouped.id)}?.classList.contains('tracked-callout')`), true,
+            "A grouped change appears as a separate diff next to the mapped clause");
         const accept = "[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Accept change')";
         await evaluate(`${accept}.click()`);
         await until(() => evaluate("document.getElementById('confirm-dialog').open"));
@@ -608,6 +614,23 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await loaded(12);
         assert.match(await workspace.source(file), /## Related scope/);
         assert.match(await readFile(path.join(root, guide), "utf8"), /#related-scope/);
+    });
+    await t.test("tracked wording spanning Publisher markup has a diff in the rendered clause", async () => {
+        const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
+        const { fingerprint } = await desk.changeContext(spec);
+        const change = await desk.stageChange({ spec, fingerprint, explanation: "Clarify the formatted sentence.", edits: [{
+            file, before: "Paragraph 13 explains a **requirement**.", after: "Paragraph 13 states a **requirement**.",
+        }] });
+        await until(() => evaluate(`!!${doc}.querySelector('[data-change-id="${change.id}"]')`), 3500);
+        const contents = await evaluate(`(() => {
+            const mark = ${doc}.querySelector('[data-change-id="${change.id}"]');
+            return [mark.querySelector('del').textContent, mark.querySelector('ins').textContent];
+        })()`);
+        assert.deepEqual(contents, ["explain", "state"]);
+        assert.equal(await evaluate(`${doc}.querySelector('[data-change-id="${change.id}"]').nextElementSibling.id`), "sec_14");
+        assert.equal(await evaluate(`${doc}.querySelector('#sec_14 strong').textContent`), "requirement");
+        await evaluate("[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Reject change').click()");
+        await until(() => evaluate(`!${doc}.querySelector('[data-change-id="${change.id}"]')`));
     });
     await t.test("the top apply-all control requires confirmation and leaves unrelated comments open", async () => {
         const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
