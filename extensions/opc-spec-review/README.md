@@ -33,7 +33,9 @@ renderer when the publisher or map is unavailable.
    collapse a comment to a one-line summary or expand it again. Click the comment
    body or choose **Show in document** to jump to its anchor. If the current preview
    has no matching anchor, the button is disabled. Hover over a button for help.
-   The pane splitter supports both pointer and keyboard resizing.
+   The pane splitter supports both pointer and keyboard resizing. Use **Find next**
+   or press Enter in the search box to highlight and center the next match in the
+   rendered document.
 2. **Link a PR.** After the first draft, the canvas suggests linking an existing
    open PR or opening a draft PR. You can defer this and address drafts locally
    first. Linking checks the checkout and PR head; it does not post. Opening a

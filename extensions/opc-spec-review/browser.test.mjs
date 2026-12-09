@@ -97,6 +97,49 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const win = "document.getElementById('document').contentWindow";
     const loaded = async count => until(() => evaluate(`${doc}?.body?.dataset.render === '${count}' && !document.getElementById('build').disabled`));
     await loaded(1);
+    await t.test("Find next and Enter highlight and center the exact match", async () => {
+        const search = value => evaluate(`(() => {
+            const input = document.getElementById('find');
+            input.value = ${JSON.stringify(value)};
+            input.dispatchEvent(new Event('input'));
+        })()`);
+        const match = () => evaluate(`(() => {
+            const range = ${win}.CSS.highlights.get('review-find')?.values().next().value;
+            if (!range) return null;
+            const rect = range.getBoundingClientRect();
+            return { text: range.toString(), offset: range.startOffset, distance: Math.abs(rect.top + rect.height / 2 - ${win}.innerHeight / 2) };
+        })()`);
+        const next = () => evaluate("document.getElementById('find-next').click()");
+        const enter = () => evaluate("document.getElementById('find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))");
+
+        await search("PARAGRAPH 13 explains a requirement.");
+        await next();
+        const formatted = await match();
+        assert.equal(formatted?.text, "Paragraph 13 explains a requirement.", "A search matches across the bold text node");
+        assert(formatted.distance <= 2, `The exact match should be centered (off by ${formatted.distance}px)`);
+
+        await evaluate(`${doc}.querySelector('#sec_14 p').append(" Token [1] and Token [1].")`);
+        try {
+            await search("token [1]");
+            assert.equal(await enter(), false, "Enter consumes the search key");
+            assert.equal((await match()).offset, 1);
+            await next();
+            const second = await match();
+            assert.equal(second.text, "Token [1]");
+            assert.equal(second.offset, 15);
+            assert(second.distance <= 2, `The next occurrence should be centered (off by ${second.distance}px)`);
+            assert.equal(await evaluate("document.getElementById('notice').textContent"), "Match 2 of 2");
+            await enter();
+            assert.equal((await match()).offset, 1, "The search wraps to the first occurrence");
+            await search("text that is not in this specification");
+            await next();
+            assert.equal(await match(), null);
+            assert.equal(await evaluate("document.getElementById('notice').textContent"), "No matches.");
+        } finally {
+            await search("");
+            await evaluate(`${doc}.querySelector('#sec_14 p').lastChild.remove(); ${win}.scrollTo(0, 0); window.scrollTo(0, 0)`);
+        }
+    });
     await t.test("preview links open local example text without leaving the published document", async () => {
         for (const [id, file, text] of [["local-example", "pump.json", '{"name":"<b>Pump</b>"}'],
             ["sibling-example", "actions.jsonld", '{"@id":"urn:demo"}']]) {

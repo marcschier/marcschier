@@ -432,17 +432,71 @@ $("insert-anchor").addEventListener("click", () => {
     const source = $("source");
     source.setRangeText(`[](#${$("anchors").value})`, source.selectionStart, source.selectionEnd, "end"); source.focus();
 });
-$("find-next").addEventListener("click", () => {
-    const query = $("find").value.trim(), doc = frame.contentDocument;
-    if (!query || !doc || !preview) return;
-    const nodes = [...doc.querySelectorAll("main p,main li,main h2,main h3,main h4,main td,article p,section p,section li")].filter(node => node.textContent.toLowerCase().includes(query.toLowerCase()));
-    const index = Number($("find").dataset.index ?? -1) + 1;
-    $("find").dataset.index = String(nodes.length ? index % nodes.length : -1);
-    const node = nodes.length ? nodes[index % nodes.length] : undefined;
-    if (node) { node.scrollIntoView({ block: "center" }); notice(`Match ${index % nodes.length + 1} of ${nodes.length}`); }
-    else notice("No matches.");
+const findInput = $("find");
+let findDocument, findQuery, findIndex = -1;
+function findMatches(doc, query) {
+    const pattern = new RegExp(query.split(/\s+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "giu");
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    const blocks = "p,li,dd,dt,pre,td,th,h1,h2,h3,h4,h5,h6,caption,figcaption,blockquote,div,section,article,header,footer,main,summary";
+    const matches = [];
+    let block, text = "", parts = [];
+    function collect() {
+        for (const match of text.matchAll(pattern)) {
+            const start = match.index, end = start + match[0].length;
+            const first = parts.find(part => start < part.end), last = parts.find(part => end <= part.end);
+            const range = doc.createRange();
+            range.setStart(first.node, start - first.start);
+            range.setEnd(last.node, end - last.start);
+            matches.push(range);
+        }
+        text = "";
+        parts = [];
+    }
+    for (let node; (node = walker.nextNode());) {
+        const parent = node.parentElement;
+        if (!node.length || parent.closest("nav,.toc,.src,script,style,[hidden],.tracked-callout") ||
+            (parent.closest("details:not([open])") && !parent.closest("summary"))) continue;
+        const owner = parent.closest(blocks) ?? doc.body;
+        if (owner !== block) { collect(); block = owner; }
+        parts.push({ node, start: text.length, end: text.length + node.length });
+        text += node.data;
+    }
+    collect();
+    return matches;
+}
+function findNext() {
+    const query = findInput.value.trim(), doc = frame.contentDocument, win = frame.contentWindow;
+    if (!query || !doc?.body || !preview || renderedPreview !== preview) return;
+    if (doc !== findDocument || query !== findQuery) {
+        findDocument = doc; findQuery = query; findIndex = -1;
+    }
+    const matches = findMatches(doc, query);
+    const highlights = win.CSS.highlights;
+    if (!matches.length) {
+        highlights.delete("review-find");
+        findIndex = -1;
+        notice("No matches.");
+        return;
+    }
+    findIndex = (findIndex + 1) % matches.length;
+    const range = matches[findIndex], highlight = new win.Highlight(range);
+    highlight.priority = 1;
+    highlights.set("review-find", highlight);
+    notice(`Match ${findIndex + 1} of ${matches.length}`);
+    range.startContainer.parentElement.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    const box = range.getBoundingClientRect();
+    win.scrollBy({ top: box.top + box.height / 2 - win.innerHeight / 2, behavior: "instant" });
+}
+$("find-next").addEventListener("click", findNext);
+findInput.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    findNext();
 });
-$("find").addEventListener("input", () => { $("find").dataset.index = "-1"; });
+findInput.addEventListener("input", () => {
+    findIndex = -1;
+    frame.contentWindow.CSS.highlights.delete("review-find");
+});
 run(async () => {
     await refresh();
     currentSpec = new URLSearchParams(location.search).get("spec") ?? state.specs[0].name;
