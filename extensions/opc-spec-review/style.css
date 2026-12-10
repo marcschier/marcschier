@@ -15,10 +15,11 @@ body {
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background-color-default, #fff); color: var(--text-color-default, #1f2328); font-family: var(--font-sans, "Segoe UI", sans-serif); font-size: var(--text-body-medium, 14px); line-height: var(--leading-body-medium, 20px); }
 body { height: 100dvh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
-header { position: relative; padding: 6px 12px; border-bottom: 1px solid var(--border-color-default); }
-header > .toolbar { gap: 6px; }
+header { position: relative; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border-color-default); }
+header > .toolbar { min-width: 0; gap: 8px 12px; }
 header button, header select { padding: 4px 8px; }
 header #spec { max-width: min(300px, 100%); }
+#pr-tools { flex: none; white-space: nowrap; }
 h1 { margin: 2px 0 6px; font-size: var(--text-title-large, 26px); font-weight: var(--font-weight-semibold, 600); line-height: var(--leading-title-large, 32px); }
 h2 { font-size: 17px; margin: 14px 0 10px; } h3 { font-size: 14px; }
 p { margin: 7px 0 13px; }
@@ -59,14 +60,15 @@ iframe { border: 1px solid var(--border-color-default); width: 100%; height: 100
 #welcome { margin: 70px auto; max-width: 480px; padding: 24px; }
 aside { min-width: 0; overflow: auto; border-left: 1px solid var(--border-color-default, #d1d9e0); }
 .pane-section, .drawer { padding: 5px 16px 16px; }
-.drawer, #pr-panel { border-block: 1px solid var(--border-color-default, #d1d9e0); }
+.drawer { border-block: 1px solid var(--border-color-default, #d1d9e0); }
 .drawer .inline:first-child, .comment-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .drawer h2, .comment-heading h2 { margin: 13px 0; }
 .overflow { position: relative; }
 .overflow summary, .thread-tools summary { cursor: pointer; font-weight: 600; }
-.overflow .toolbar { position: absolute; right: 0; top: 100%; z-index: 3; min-width: 185px; padding: 8px; background: var(--background-color-default, #fff); border: 1px solid var(--border-color-default, #d1d9e0); border-radius: 6px; box-shadow: 0 2px 8px #0002; }
+.overflow .toolbar { position: absolute; right: 0; top: 100%; z-index: 3; box-sizing: border-box; inline-size: min(15rem, calc(100vw - 24px)); padding: 8px; background: var(--background-color-default, #fff); border: 1px solid var(--border-color-default, #d1d9e0); border-radius: 6px; box-shadow: 0 2px 8px #0002; }
 header .overflow { position: static; }
-header .overflow .toolbar { right: 12px; }
+header .overflow summary { padding: 4px 8px; }
+header .overflow .toolbar { right: 12px; max-height: 65dvh; overflow: auto; }
 .overflow .toolbar button { width: 100%; text-align: left; }
 .overflow .toolbar select { flex-basis: 100%; }
 .overflow .toolbar button[aria-pressed=true] { border-color: var(--true-color-blue); }
@@ -108,7 +110,7 @@ header .overflow .toolbar { right: 12px; }
 .thread textarea, .composer textarea, .reply-review textarea { font: inherit; }
 .batch-item { border-block-start: 1px solid var(--border-color-default, #d1d9e0); margin-top: 10px; padding: 5px 0; }
 .batch-item h4 { margin: 7px 0; }
-#pr-target, #pr-base { width: 100%; margin-bottom: 8px; }
+#pr-target, #pr-base { box-sizing: border-box; width: 100%; margin-bottom: 8px; }
 [hidden] { display: none !important; }
 .workflow { margin: 12px 0; border-bottom: 1px solid var(--border-color-default, #d1d9e0); padding-bottom: 12px; }
 .workflow summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
@@ -144,6 +146,10 @@ dialog { max-width: 480px; border: 1px solid var(--border-color-default, #d1d9e0
 .proposal-details h3 { margin: 10px 0 4px; }
 .proposal-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 dialog::backdrop { background: #0006; }
+#pr-panel { box-sizing: border-box; width: min(34rem, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); overflow: auto; overflow-wrap: anywhere; }
+.pr-dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.pr-dialog-heading h2 { margin: 0; }
+.pr-actions { margin-top: 12px; }
 #tracked-dialog { box-sizing: border-box; width: min(980px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 24px); padding: 0; overflow: auto; }
 .tracked-toolbar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 8px 16px; background: var(--background-color-default); border-bottom: 1px solid var(--border-color-default); }
 .tracked-toolbar h2 { margin: 0; flex: 1; }

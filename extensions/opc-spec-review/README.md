@@ -16,6 +16,8 @@ A PR is optional for a local review. If you are reviewing a PR, open an isolated
 checkout at its head so the preview shows the right revision. Link the PR to
 see its existing discussion. If you need to post from the canvas, use the PR's
 head branch; see [Placement and GitHub limits](#placement-and-github-limits).
+Open the PR dialog from the upper-right button. It shows **No PR linked** or
+the linked number, such as **PR #42**.
 
 The checkout needs Git, the .NET SDK, and the repository's pinned
 `Opc.Ua.SpecificationPublisher` tool. Run `dotnet tool restore` at the repository
@@ -100,7 +102,9 @@ private comment where you can ask follow-ups or request a change from an answer.
 These conversations are never staged for GitHub. Standalone manual drafts and
 repository operations remain in **Activity**. **Undo last edit** protects
 intervening edits. **More tools** contains search, diagnostics, help,
-and opening another repo or PR in its own session.
+and opening another repo or PR in its own session. The **Dark mode** setting
+applies to the canvas and its preview, and carries over to new canvases and
+sessions using the same installation.
 
 ## Review tracked changes
 

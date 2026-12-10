@@ -10,25 +10,25 @@
 <body>
   <header>
     <div class="toolbar" aria-label="Review commands">
-      <select id="spec" aria-label="Specification"></select>
+      <select id="spec" aria-label="Specification" title="Choose which specification to render and review."></select>
       <button id="address-all" title="Ask Copilot to propose edits or replies for all eligible open comments." disabled>Address all open</button>
       <button id="apply-all-changes" title="Review and confirm applying pending changes and resolving their comments." disabled>Apply all changes...</button>
       <button id="build" title="Render the selected specification from the current local source.">Rebuild HTML</button>
-      <label>View <select id="preview-view" aria-label="Document view"><option value="current">Current document</option><option value="tracked">Tracked changes</option><option id="pr-base-diff" value="base" disabled>PR base diff</option></select></label>
+      <label>View <select id="preview-view" aria-label="Document view" title="Current document shows the local text. Tracked changes marks pending proposals. PR base diff compares local text with the linked PR base."><option value="current">Current document</option><option value="tracked">Tracked changes</option><option id="pr-base-diff" value="base" disabled>PR base diff</option></select></label>
       <button id="review-changes" title="Open the pending proposals in the review window." hidden>Review changes</button>
       <details class="overflow"><summary title="Show search, review tools, and display settings.">More tools</summary>
         <div class="toolbar">
           <button id="find-toggle" title="Search the rendered specification." aria-expanded="false" aria-controls="reader-tools">Find</button>
-          <button id="pr-tools" title="Show pull request status and actions." aria-controls="pr-panel" aria-expanded="false">Pull request</button>
           <button data-tab="drafts" title="Review repository operations and edit history." aria-controls="tab-drafts" aria-expanded="false">Activity <span id="draft-count"></span></button>
           <button id="undo" title="Review and confirm undoing the last accepted canvas edit.">Undo last edit</button>
           <button data-tab="rule-check" title="Validate the specification against numbered editorial rules." aria-controls="tab-rule-check" aria-expanded="false">Rule check <span id="rule-check-count" class="badge" hidden></span></button>
           <button data-tab="tools" title="Show Publisher output and open another repository or PR." aria-controls="tab-tools" aria-expanded="false">Diagnostics &amp; repository</button>
           <button data-tab="help" title="Open the canvas workflow guide." aria-controls="tab-help" aria-expanded="false">Help</button>
-          <label class="choice" title="Switch the canvas and preview between light and dark."><input id="dark-mode" type="checkbox"> Dark mode</label>
+          <label class="choice" title="Switch the canvas and preview between light and dark. The canvas remembers your choice."><input id="dark-mode" type="checkbox" title="Switch the canvas and preview between light and dark." disabled> Dark mode</label>
         </div>
       </details>
     </div>
+    <button id="pr-tools" title="Open the pull request dialog to link a PR or share a review." aria-controls="pr-panel" aria-haspopup="dialog">No PR linked</button>
   </header>
   <div class="notice-bar"><div class="notice" id="notice" role="status">Build a preview to start reviewing.</div><button id="notice-toggle" title="Expand the full status message." aria-expanded="false" aria-controls="notice" hidden>Details</button></div>
   <main>
@@ -56,25 +56,6 @@
         </div>
         <p id="rule-check-status" class="hint" role="status">Check the rendered specification and its source against the repository’s numbered rules.</p>
         <div id="rule-findings"></div>
-      </section>
-      <section id="pr-panel" class="pane-section" hidden>
-        <div class="inline"><h2>Pull request</h2><button id="close-pr" title="Close the pull request pane.">Close</button></div>
-        <p id="pr-info" class="hint">Address local drafts without a PR, or link an open PR to share a review.</p>
-        <div id="pr-unlinked">
-          <label for="pr-target">Pull request URL (optional for discovery)</label>
-          <input id="pr-target" type="url" placeholder="https://github.com/owner/repo/pull/42">
-          <div class="inline"><button id="link-pr" title="Link the current review to an existing GitHub pull request.">Link existing PR</button><button id="open-pr" title="Choose a base branch for a new draft pull request.">Open draft PR</button><button id="keep-drafting" title="Close this pane and keep reviewing locally.">Keep drafting</button></div>
-          <div id="pr-create" hidden>
-            <label for="pr-base">Base branch</label><input id="pr-base">
-            <button id="prepare-pr" title="Check which commits the draft pull request would include.">Review commits</button>
-          </div>
-        </div>
-        <div class="inline"><span id="pr-linked" hidden><button id="refresh-comments" title="Reload the discussion and verify pending GitHub actions.">Refresh GitHub</button></span>
-          <button id="stage-review" title="Mark open drafts for possible PR submission without posting them." hidden>Stage local drafts</button>
-          <button id="submit-review" title="Review staged drafts and their GitHub placement before posting." hidden>Post feedback...</button>
-          <button id="post-note" title="Share a local comment as a GitHub conversation note, without inline placement." hidden>Post conversation note...</button>
-          <button id="publish" title="Review and confirm publishing accepted source edits to GitHub.">Publish source edits...</button>
-        </div>
       </section>
       <section class="pane-section" aria-labelledby="comments-heading">
         <div class="comment-heading"><h2 id="comments-heading">Comments <span id="comment-count" class="badge" hidden></span></h2>
@@ -134,6 +115,26 @@
       </section>
     </aside>
   </main>
+  <dialog id="pr-panel" aria-labelledby="pr-heading">
+    <div class="pr-dialog-heading"><h2 id="pr-heading">Pull request</h2><button id="close-pr" title="Close the pull request dialog." autofocus>Close</button></div>
+    <p id="pr-info" class="hint">Address local drafts without a PR, or link an open PR to share a review.</p>
+    <div id="pr-unlinked">
+      <label for="pr-target">Pull request URL (optional for discovery)</label>
+      <input id="pr-target" type="url" placeholder="https://github.com/owner/repo/pull/42">
+      <div class="inline"><button id="link-pr" title="Link the current review to an existing GitHub pull request.">Link existing PR</button><button id="open-pr" title="Choose a base branch for a new draft pull request.">Open draft PR</button></div>
+      <div id="pr-create" hidden>
+        <label for="pr-base">Base branch</label><input id="pr-base">
+        <button id="prepare-pr" title="Check which commits the draft pull request would include.">Review commits</button>
+      </div>
+    </div>
+    <div class="inline pr-actions"><span id="pr-linked" hidden><button id="refresh-comments" title="Reload the discussion and verify pending GitHub actions.">Refresh GitHub</button></span>
+      <button id="stage-review" title="Mark open drafts for possible PR submission without posting them." hidden>Stage local drafts</button>
+      <button id="submit-review" title="Review staged drafts and their GitHub placement before posting." hidden>Post feedback...</button>
+      <button id="post-note" title="Share a local comment as a GitHub conversation note, without inline placement." hidden>Post conversation note...</button>
+      <button id="publish" title="Review and confirm publishing accepted source edits to GitHub.">Publish source edits...</button>
+    </div>
+    <p id="pr-notice" class="notice" role="status" hidden></p>
+  </dialog>
   <div id="selection-menu" role="menu" aria-label="Selected text" hidden>
     <button id="context-comment" title="Start a local draft comment on the selected text (Ctrl+Alt+M)." aria-keyshortcuts="Control+Alt+m" role="menuitem">New comment</button>
     <button id="context-inline-edit" title="Edit plain wording here without opening the Markdown editor." role="menuitem" disabled>Edit text here</button>

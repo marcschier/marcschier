@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
-import { check, contained, home } from "./workspace.mjs";
+import { atomic, check, contained, home } from "./workspace.mjs";
 
 const previewCssPath = path.join(home, "preview-light.css");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".woff2": "font/woff2" };
@@ -34,7 +34,7 @@ async function body(req) {
     check(value && typeof value === "object" && !Array.isArray(value), "Expected a JSON object.");
     return value;
 }
-export async function startServer(workspace, spec, instanceId) {
+export async function startServer(workspace, spec, instanceId, themeFile = path.join(home, "artifacts", "theme.txt")) {
     const token = randomBytes(32).toString("hex");
     const prefix = `/${token}/`;
     let origin;
@@ -56,6 +56,19 @@ export async function startServer(workspace, spec, instanceId) {
                 let result;
                 switch (route) {
                     case "api/status": result = await workspace.status(); break;
+                    case "api/theme": {
+                        if (Object.hasOwn(input, "theme")) {
+                            check(input.theme === "light" || input.theme === "dark", "Expected light or dark appearance.");
+                            await mkdir(path.dirname(themeFile), { recursive: true });
+                            await atomic(themeFile, input.theme);
+                            result = input.theme;
+                        } else {
+                            try { result = await readFile(themeFile, "utf8"); }
+                            catch (error) { if (error.code !== "ENOENT") throw error; result = "light"; }
+                            check(result === "light" || result === "dark", "Saved appearance is invalid.");
+                        }
+                        break;
+                    }
                     case "api/build": result = await workspace.build(input.spec); break;
                     case "api/preview": result = await workspace.preview(input.spec); break;
                     case "api/base-diff": {

@@ -162,18 +162,13 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - menu.offsetHeight - 4))}px`;
         $("context-comment").focus({ preventScroll: true });
     }
-    function prPanel(open) {
-        $("pr-panel").hidden = !open; $("pr-tools").setAttribute("aria-expanded", String(open));
-        if (open) {
-            $("pr-panel").scrollIntoView({ block: "nearest" });
-            (snapshot?.pr ? $("close-pr") : $("pr-target")).focus();
-        } else $("pr-tools").closest("details").querySelector("summary").focus();
-    }
     function prInfo() {
         const pr = snapshot?.pr;
         $("publish").disabled = !!pr?.readOnly;
         $("pr-unlinked").hidden = !!pr; $("pr-linked").hidden = !pr;
-        $("pr-tools").textContent = pr ? `Pull request #${pr.number}` : "Pull request";
+        $("pr-tools").textContent = pr ? `PR #${pr.number}` : "No PR linked";
+        $("pr-tools").title = pr ? `Open pull request actions for ${pr.repo} #${pr.number}.` :
+            "Open the pull request dialog to link a PR or share a review.";
         const info = $("pr-info");
         info.replaceChildren();
         if (pr) {
@@ -753,26 +748,25 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         try {
             const result = await call("thread-create", { ...composerAnchor, body: $("comment-body").value });
             closeComposer(); active = `local:${result.id}`;
-            if (result.suggest) {
-                $("pr-panel").hidden = false;
-                $("pr-tools").setAttribute("aria-expanded", "true");
-            }
-            notice("Comment saved locally.");
+            notice(result.suggest ? "Comment saved locally. Use No PR linked to share feedback when ready." : "Comment saved locally.");
         } finally { $("save-comment").disabled = false; }
     }));
     $("context-view").addEventListener("click", run(() => { setMode(false); return savePreferences(); }));
     $("list-view").addEventListener("click", run(() => { setMode(true); return savePreferences(); }));
     $("thread-filter").addEventListener("change", run(savePreferences));
     $("thread-sort").addEventListener("change", run(savePreferences));
-    $("pr-tools").addEventListener("click", () => prPanel($("pr-panel").hidden));
-    $("keep-drafting").addEventListener("click", () => prPanel(false));
-    $("close-pr").addEventListener("click", () => prPanel(false));
+    $("pr-tools").addEventListener("click", () => {
+        $("pr-notice").hidden = true;
+        $("pr-tools").focus({ preventScroll: true });
+        $("pr-panel").showModal();
+    });
+    $("close-pr").addEventListener("click", () => $("pr-panel").close());
     $("refresh-comments").addEventListener("click", run(loadRemote));
     $("link-pr").addEventListener("click", run(async () => {
         let target = $("pr-target").value.trim();
         if (!target) {
             const { pr } = await call("review-discover");
-            if (!pr) { $("pr-info").textContent = "No matching open PR was found. Your drafts are still local."; return; }
+            if (!pr) { notice("No matching open PR was found. Your drafts are still local."); return; }
             target = pr.url;
         }
         if (!await confirmAction("Link this pull request?", `${target}\nNothing will be posted.`)) return;
@@ -787,7 +781,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const plan = await call("review-open", { base: $("pr-base").value.trim() });
         if (!plan.head) throw new Error("Choose a base branch.");
         if (!await confirmAction("Open a draft pull request?", `${plan.repo}: ${plan.branch} -> ${plan.base}\n${plan.remoteHead === plan.head ? "No push needed." : `Authorize pushing only the confirmed topic SHA ${plan.head} to origin.`}\n\n${plan.commits}\nUncommitted files will not be published.`)) return;
-        await call("operation", { ...plan, kind: "open-review", confirm: true }); tab("drafts");
+        await call("operation", { ...plan, kind: "open-review", confirm: true }); $("pr-panel").close(); tab("drafts");
         notice("Draft PR request queued. Your drafts remain local; link the resulting PR once it is ready.");
     }));
     $("stage-review").addEventListener("click", run(async () => { await call("stage-all"); await update(true); notice("Comments staged locally."); }));

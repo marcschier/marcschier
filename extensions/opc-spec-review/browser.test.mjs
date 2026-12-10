@@ -54,7 +54,8 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await writeFile(path.join(root, "_work", "docs", "Demo", "test.stsmap.json"), JSON.stringify({ schema: 1, map }));
         return "Rendered fixture.";
     };
-    const server = await startServer(workspace, "Demo", "browser-test");
+    const themeFile = path.join(root, "theme.txt");
+    const server = await startServer(workspace, "Demo", "browser-test", themeFile);
     const browser = spawn(process.env.REVIEW_TEST_BROWSER ?? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", [
         "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
     ], { stdio: "ignore" });
@@ -102,9 +103,30 @@ test("rendered comments, reader position, and question-to-edit flow work through
         view.value = '${mode}'; view.dispatchEvent(new Event('change'));
     })()`);
     const applyLocal = () => command("#tracked-change button", "Apply locally");
-    const closeReview = () => evaluate("document.getElementById('tracked-close').click()");
+    const closeReview = async () => {
+        await until(() => evaluate("!document.getElementById('tracked-close').disabled"));
+        await evaluate("document.getElementById('tracked-close').click()");
+        await until(() => evaluate("!document.getElementById('tracked-dialog').open"));
+    };
     await loaded(1);
     assert.equal(await evaluate("document.getElementById('pr-base-diff').disabled"), true, "An unlinked review cannot render a base diff");
+    await t.test("the toolbar keeps its menu compact and the PR status at the right", async () => {
+        const layout = () => evaluate(`(() => {
+            const menu = document.querySelector('header details');
+            menu.open = true;
+            const {left, right, width} = menu.querySelector('.toolbar').getBoundingClientRect();
+            const pr = document.getElementById('pr-tools').getBoundingClientRect();
+            const help = [...document.querySelectorAll('header button, header select, header summary, header input')].every(node => node.title.trim());
+            menu.open = false;
+            const inset = document.querySelector('header').getBoundingClientRect().right - pr.right;
+            return {compact: width <= 240 && left >= 0 && right <= innerWidth,
+                prAtRight: Math.abs(inset - 12) < 1, help};
+        })()`);
+        assert.deepEqual(await layout(), { compact: true, prAtRight: true, help: true });
+        await rpc("Emulation.setDeviceMetricsOverride", { width: 540, height: 780, deviceScaleFactor: 1, mobile: false });
+        assert.deepEqual(await layout(), { compact: true, prAtRight: true, help: true });
+        await rpc("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    });
     await t.test("Find next and Enter highlight and center the exact match", async () => {
         await evaluate("document.getElementById('find-toggle').click()");
         assert.equal(await evaluate("document.activeElement.id"), "find");
@@ -287,7 +309,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.deepEqual(colors, ["rgb(13, 17, 23)", "rgb(230, 237, 243)", "dark only", "rgb(20, 23, 27)", "rgb(230, 232, 235)",
             "rgb(28, 31, 35)", "rgb(36, 40, 45)", "rgb(108, 178, 240)", "rgb(20, 41, 30)", "rgb(255, 255, 255)"]);
     };
-    const toggleTheme = () => evaluate("document.getElementById('dark-mode').click()");
+    const toggleTheme = async () => {
+        await evaluate("document.getElementById('dark-mode').click()");
+        await until(() => evaluate("!document.getElementById('dark-mode').disabled"));
+    };
     assert.equal(await evaluate("document.getElementById('dark-mode').checked"), false);
     await checkLight();
     await rpc("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
@@ -312,10 +337,17 @@ test("rendered comments, reader position, and question-to-edit flow work through
         input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
     })()`);
     await until(() => evaluate("document.getElementById('comments').innerText.includes('Can we clarify this example?')"));
-    assert.equal(await evaluate("document.getElementById('pr-panel').hidden"), false, "The first saved comment suggests a PR");
+    assert.equal(await evaluate("document.getElementById('pr-panel').open"), false, "Saving the first comment does not interrupt the reviewer");
+    assert.match(await evaluate("document.getElementById('notice').textContent"), /No PR linked/);
     assert.equal(await evaluate(`${win}.CSS.highlights.get('review-selection').size`), 1);
     assert.equal(workspace.state.reviews.Demo.drafts[0].anchor.quote, "Paragraph 0");
-    await evaluate("document.getElementById('keep-drafting').click()");
+    await evaluate("document.getElementById('pr-tools').click()");
+    assert.deepEqual(await evaluate("[document.getElementById('pr-tools').textContent, document.getElementById('pr-panel').matches(':modal'), document.activeElement.id]"),
+        ["No PR linked", true, "close-pr"]);
+    for (const type of ["keyDown", "keyUp"])
+        await rpc("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await until(() => evaluate("!document.getElementById('pr-panel').open"));
+    assert.equal(await evaluate("document.activeElement.id"), "pr-tools");
     const clickPoint = () => evaluate(`(async () => {
         const doc = ${doc}, range = doc.createRange(), paragraph = doc.querySelector('#sec_8 p');
         paragraph.scrollIntoView({block:'center', behavior:'instant'});
@@ -342,7 +374,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
     assert.equal(await evaluate("document.getElementById('comment-quote').textContent"), "Paragraph 8 explains a requirement.");
     await evaluate("document.getElementById('comment-body').value = 'Second comment without waiting'; document.getElementById('save-comment').click()");
     await until(() => evaluate("document.getElementById('comments').innerText.includes('Second comment without waiting')"));
-    assert.equal(await evaluate("document.getElementById('pr-panel').hidden"), true, "Later comments do not reopen the PR prompt");
+    assert.equal(await evaluate("document.getElementById('pr-panel').open"), false, "Later comments do not reopen the PR dialog");
     assert.equal(workspace.state.requests.length, 0, "Draft comments dispatch no agent work");
     const firstDraft = workspace.state.reviews.Demo.drafts[0];
     await evaluate(`document.getElementById(${JSON.stringify(`thread-local:${firstDraft.id}`)}).querySelector('.rule-mark input').click()`);
@@ -646,6 +678,13 @@ test("rendered comments, reader position, and question-to-edit flow work through
             await until(() => evaluate("document.getElementById('confirm-dialog').open"));
             await evaluate(`document.getElementById('confirm-${accept ? "yes" : "cancel"}').click()`);
         };
+        assert.equal(await evaluate("document.getElementById('pr-tools').textContent"), "PR #9");
+        await evaluate("document.getElementById('pr-tools').click(); document.getElementById('publish').click()");
+        await until(() => evaluate("document.getElementById('confirm-dialog').matches(':modal')"));
+        await confirm(false);
+        assert.equal(await evaluate("document.getElementById('pr-panel').matches(':modal')"), true,
+            "Cancelling publish leaves the PR dialog open without starting an operation");
+        await evaluate("document.getElementById('close-pr').click()");
         await threadAction(key, "Resolve"); await confirm(false);
         assert.deepEqual(writes, []);
         await threadAction(key, "Resolve"); await confirm(true);
@@ -976,6 +1015,18 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.equal(await workspace.source(file), before.replace("Paragraph 29", "Revised paragraph"));
         assert.match(await evaluate(`${doc}.querySelector('#sec_30 p').textContent`), /^Revised paragraph explains/);
         assert(Math.abs(await evaluate(`${win}.scrollY`) - scroll) < 80, "The preview stays near the edited paragraph");
+    });
+    await t.test("appearance is restored on a new canvas server with a different origin", async () => {
+        await toggleTheme();
+        await checkDark();
+        const another = await startServer(workspace, "Demo", "reopened-review", themeFile);
+        try {
+            assert.notEqual(new URL(another.url).origin, new URL(server.url).origin);
+            await rpc("Page.navigate", { url: another.url });
+            await until(() => evaluate(`location.origin === ${JSON.stringify(new URL(another.url).origin)} &&
+                !!${doc}?.querySelector('#sec_8 p') && document.getElementById('dark-mode').checked`));
+            await checkDark();
+        } finally { await another.close(); }
     });
     assert.deepEqual(exceptions, []);
 });

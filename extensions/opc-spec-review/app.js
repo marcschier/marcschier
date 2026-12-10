@@ -22,7 +22,6 @@ function applyTheme() {
         if (root) root.dataset.reviewTheme = theme;
     }
 }
-darkMode.addEventListener("change", applyTheme);
 applyTheme();
 const pending = new Set(["queued", "proposed", "applying"]);
 const layout = document.querySelector("main");
@@ -131,6 +130,12 @@ function notice(message, error = false) {
     status.classList.remove("expanded");
     $("notice-toggle").hidden = !message.includes("\n") && status.scrollWidth <= status.clientWidth;
     $("notice-toggle").setAttribute("aria-expanded", "false");
+    if ($("pr-panel").open) {
+        const prStatus = $("pr-notice");
+        prStatus.textContent = message;
+        prStatus.classList.toggle("error", error);
+        prStatus.hidden = false;
+    }
 }
 function updateBaseDiffToggle() {
     baseDiffToggle.disabled = busy || baseDiffPending || !!inlineEdit || !preview || !linkedPR;
@@ -166,6 +171,23 @@ async function api(action, input = {}) {
     return result;
 }
 function run(action) { return async event => { try { await action(event); } catch (error) { notice(error.message, true); } }; }
+async function loadTheme() {
+    try {
+        darkMode.checked = await api("theme") === "dark";
+        applyTheme();
+    } finally { darkMode.disabled = false; }
+}
+darkMode.addEventListener("change", run(async () => {
+    const checked = darkMode.checked;
+    darkMode.disabled = true;
+    applyTheme();
+    try { await api("theme", { theme: checked ? "dark" : "light" }); }
+    catch (error) {
+        darkMode.checked = !checked;
+        applyTheme();
+        throw new Error(`Could not save appearance: ${error.message}`);
+    } finally { darkMode.disabled = false; }
+}));
 function element(tag, text, className) {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -595,7 +617,7 @@ $("undo").addEventListener("click", run(async () => {
 }));
 $("publish").addEventListener("click", run(async () => {
     if (!await confirmAction("Publish accepted edits to GitHub?", "Authorize Copilot to validate, commit and push accepted source edits on this feature branch, then update its existing PR or create one using the repository template. Unrelated changes require separate approval.")) return;
-    await api("operation", { kind: "publish", confirm: true }); tab("drafts"); await refresh(); notice("Publishing queued in Copilot. The result or any approval/blocker will appear in the session and Drafts.");
+    await api("operation", { kind: "publish", confirm: true }); $("pr-panel").close(); tab("drafts"); await refresh(); notice("Publishing queued in Copilot. The result or any approval/blocker will appear in the session and Drafts.");
 }));
 $("open-target").addEventListener("click", run(async () => {
     await api("operation", { kind: "open-target", target: $("target").value }); tab("drafts"); await refresh(); notice("Opening request queued in Copilot. This checkout stays unchanged.");
@@ -673,7 +695,7 @@ findInput.addEventListener("input", () => {
     baseDiffFrame.contentWindow.CSS.highlights.delete("review-find");
 });
 run(async () => {
-    await refresh();
+    await Promise.all([refresh(), run(loadTheme)()]);
     currentSpec = new URLSearchParams(location.search).get("spec") ?? state.specs[0].name;
     for (const spec of state.specs) $("spec").add(new Option(`${spec.number} - ${spec.name}`, spec.name));
     $("spec").value = currentSpec;

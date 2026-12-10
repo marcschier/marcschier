@@ -123,7 +123,7 @@ try {
         return reply;
     };
     await desk.link(spec);
-    server = await startServer(workspace, spec, "demo");
+    server = await startServer(workspace, spec, "demo", path.join(root, "theme.txt"));
     process.stdout.write(`${server.url}\n`);
     for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => void close().catch(error => {
         process.exitCode = 1; process.stderr.write(`${error.message}\n`);
