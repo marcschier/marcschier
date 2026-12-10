@@ -899,5 +899,43 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await until(() => evaluate("document.getElementById('comments').textContent.includes('Keep selected preferences')"));
         assert.deepEqual(await order(), expected(true));
     });
+    await t.test("edit plain wording in the document, cancel without writing, and save in place", async () => {
+        const file = "source/Demo/spec.md", before = await workspace.source(file);
+        const select = (section, phrase) => evaluate(`(() => {
+            const node = ${doc}.querySelector('#${section} p'), text = node.firstChild;
+            const range = ${doc}.createRange();
+            if (${JSON.stringify(phrase)} === null) range.selectNodeContents(node);
+            else {
+                const start = text.data.indexOf(${JSON.stringify(phrase)});
+                range.setStart(text, start); range.setEnd(text, start + ${phrase?.length ?? 0});
+            }
+            const selection = ${win}.getSelection();
+            selection.removeAllRanges(); selection.addRange(range);
+            node.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}));
+            return document.getElementById('context-inline-edit').disabled;
+        })()`);
+        assert.equal(await select("sec_14", null), true, "A phrase spanning Publisher markup cannot be edited inline");
+        const open = async () => {
+            assert.equal(await select("sec_30", "Paragraph 29"), false);
+            await evaluate("document.getElementById('context-inline-edit').click()");
+            await until(() => evaluate(`!!${doc}.querySelector('.inline-wording input')`));
+        };
+        const input = `${doc}.querySelector('.inline-wording input')`;
+        await open();
+        assert.equal(await evaluate(`${input}.value`), "Paragraph 29");
+        await evaluate(`${input}.value = 'Uncommitted input'; ${input}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true,cancelable:true}))`);
+        assert.equal(await evaluate(`!!${input}`), false);
+        assert.equal(await workspace.source(file), before);
+
+        await open();
+        await evaluate(`${input}.scrollIntoView({block:'center', behavior:'instant'})`);
+        const scroll = await evaluate(`${win}.scrollY`);
+        const render = Number(await evaluate(`${doc}.body.dataset.render`));
+        await evaluate(`${input}.value = 'Revised paragraph'; ${input}.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true,cancelable:true}))`);
+        await loaded(render + 1);
+        assert.equal(await workspace.source(file), before.replace("Paragraph 29", "Revised paragraph"));
+        assert.match(await evaluate(`${doc}.querySelector('#sec_30 p').textContent`), /^Revised paragraph explains/);
+        assert(Math.abs(await evaluate(`${win}.scrollY`) - scroll) < 80, "The preview stays near the edited paragraph");
+    });
     assert.deepEqual(exceptions, []);
 });

@@ -73,7 +73,8 @@ aside { min-width: 0; overflow: auto; border-left: 1px solid var(--border-color-
 .thread-collapsed .thread-jump-icon { display: inline; }
 .thread-collapsed .thread-jump-label { display: none; }
 #selection-menu { position: fixed; z-index: 4; min-width: 150px; padding: 4px; background: var(--background-color-default, #fff); border: 1px solid var(--border-color-default, #d1d9e0); border-radius: 6px; box-shadow: 0 3px 12px #0003; }
-#context-comment { width: 100%; text-align: left; }
+#selection-menu button { display: block; width: 100%; text-align: left; }
+#selection-menu button + button { margin-top: 4px; }
 #tracked-menu { position: fixed; z-index: 4; padding: 4px; background: var(--background-color-default, #fff); border: 1px solid var(--border-color-default, #d1d9e0); border-radius: 6px; box-shadow: 0 2px 8px #0002; }
 #tracked-count { margin-inline-start: 4px; }
 .thread-preview { display: flex; align-items: center; gap: 5px; min-width: 0; }

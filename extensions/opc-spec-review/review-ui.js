@@ -47,7 +47,7 @@ export function rangeFor(node, quote) {
 }
 
 export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild, requestCard,
-    beforeRender, afterRender, onSnapshot }) {
+    beforeRender, afterRender, onSnapshot, editInPlace, editingInPlace }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
     const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map(), questionInputs = new Map();
@@ -75,7 +75,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     function noteSelection() {
         const doc = frame.contentDocument, preview = getPreview();
-        if (!doc?.body || !preview) return;
+        if (!doc?.body || !preview || editingInPlace()) return;
         const current = frame.contentWindow.getSelection();
         const focused = doc.activeElement;
         const start = current?.isCollapsed === false ? current.anchorNode :
@@ -133,6 +133,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     function openSelectionMenu(event) {
         closeSelectionMenu();
+        if (editingInPlace()) return;
         const doc = frame.contentDocument, current = frame.contentWindow.getSelection();
         if (!current || current.isCollapsed || !current.rangeCount || event.target.closest("a.src,nav,header")) return;
         const rectangles = [...current.getRangeAt(0).getClientRects()];
@@ -141,7 +142,18 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const anchor = (event.button !== 2 || clicked) && noteSelection();
         if (!anchor?.quote) return;
         event.preventDefault();
-        contextSelection = { anchor, origin: focusOrigin ?? doc.activeElement };
+        const range = current.getRangeAt(0);
+        const target = range.startContainer;
+        const mapped = getPreview()?.map[anchor.element];
+        const exact = anchor.element && rangeFor(doc.getElementById(anchor.element), anchor.quote);
+        const eligible = !anchor.across && mapped && !mapped.generated && mapped.file.endsWith(".md") &&
+            mapped.file !== "source/agreement-of-use.md" && target === range.endContainer &&
+            target.nodeType === Node.TEXT_NODE && target.parentElement.matches("p") &&
+            !target.parentElement.closest("table,figure,.tracked-callout") &&
+            range.toString() === anchor.quote && exact?.startContainer === target &&
+            exact.startOffset === range.startOffset && exact.endContainer === target && exact.endOffset === range.endOffset;
+        contextSelection = { anchor, origin: focusOrigin ?? doc.activeElement, range: eligible ? range.cloneRange() : null };
+        $("context-inline-edit").disabled = !eligible;
         const menu = $("selection-menu");
         const viewport = frame.getBoundingClientRect();
         const x = viewport.left + frame.clientLeft + (clicked ? event.clientX : rectangles[0]?.left ?? event.clientX);
@@ -406,6 +418,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (batchEligible(thread, open)) actions.append(labeledCheck("Select", checked.has(thread.key), value => {
             if (value) checked.add(thread.key); else checked.delete(thread.key);
             $("address-selected").disabled = !checked.size;
+        }));
+        $("context-inline-edit").addEventListener("click", run(async () => {
+            const selected = contextSelection;
+            closeSelectionMenu();
+            if (selected?.range) await editInPlace(selected.anchor, selected.range);
         }));
         card.append(header, body);
         renderCollapsed(threadCollapsed(thread));
@@ -783,6 +800,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         notice("Review batch queued. Proposals and draft replies will appear on the comments.");
     }
     async function startOrReanchor() {
+        if (editingInPlace()) throw new Error("Save or cancel the inline edit first.");
         noteSelection();
         if (!editingAnchor) { startComposer(selection); return; }
         if (!selection) throw new Error("Select a current passage to re-anchor.");
@@ -803,6 +821,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (event.key === "Escape" || event.key === "Tab") {
             event.preventDefault();
             closeSelectionMenu(true);
+        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            event.preventDefault();
+            const items = [...$("selection-menu").querySelectorAll("button:not(:disabled)")];
+            const index = items.indexOf(document.activeElement);
+            items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
         }
     });
     $("context-comment").addEventListener("click", run(() => {

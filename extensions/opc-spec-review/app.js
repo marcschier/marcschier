@@ -11,6 +11,7 @@ const readerPositions = new Map();
 const frame = $("document");
 const baseDiffFrame = $("pr-base-document"), baseDiffToggle = $("pr-base-diff");
 let linkedPR, baseDiffPending = false, baseDiffBase, baseDiffRequest = 0;
+let inlineEdit;
 const darkMode = $("dark-mode");
 function applyTheme() {
     const theme = darkMode.checked ? "dark" : "light";
@@ -124,7 +125,7 @@ function restoreReader(position) {
 }
 function notice(message, error = false) { $("notice").textContent = message; $("notice").classList.toggle("error", error); }
 function updateBaseDiffToggle() {
-    baseDiffToggle.disabled = busy || baseDiffPending || !preview || !linkedPR;
+    baseDiffToggle.disabled = busy || baseDiffPending || !!inlineEdit || !preview || !linkedPR;
     baseDiffToggle.title = !linkedPR ? "Link a pull request to compare its base." :
         "Compare this checkout, including uncommitted edits, with the PR base. This preview is read-only.";
 }
@@ -201,6 +202,7 @@ async function refresh() {
 }
 async function build() {
     if (busy) return;
+    if (inlineEdit) throw new Error("Save or cancel the inline edit before rebuilding.");
     busy = true; $("build").disabled = true;
     exitBaseDiff();
     updateBaseDiffToggle();
@@ -254,6 +256,80 @@ async function select(anchor, quote = "") {
     // Only source anchors are offered; publication IDs are renumbered and must not be authored.
     for (const anchor of preview.anchors ?? []) anchorSelect.add(new Option(anchor, anchor));
     if (!selected.generated && !selected.exact && quote) notice("Formatted selection could not be mapped exactly. The complete mapped block is shown; Copilot will target the highlighted quote within it.");
+}
+async function editInPlace(anchor, range) {
+    if (busy || inlineEdit || !baseDiffFrame.hidden || anchor.fingerprint !== preview?.fingerprint) return;
+    const spec = currentSpec, snapshot = preview, original = range.startContainer;
+    const start = range.startOffset, end = range.endOffset;
+    const selection = await api("selection", { spec, anchor: anchor.element, quote: anchor.quote });
+    if (busy || inlineEdit || preview !== snapshot || !baseDiffFrame.hidden || !original.isConnected ||
+        original.data.slice(start, end) !== anchor.quote) throw new Error("The selection changed. Select the text again to edit it.");
+    if (selection.generated || !selection.exact) throw new Error("This selection does not map to exact authored Markdown. Use Edit or ask.");
+    const doc = original.ownerDocument, origin = original.parentElement;
+    const editor = doc.createElement("span");
+    editor.className = "inline-wording";
+    const input = doc.createElement("input");
+    input.type = "text";
+    input.setAttribute("aria-label", "Replacement text");
+    input.maxLength = 4000;
+    input.value = anchor.quote;
+    const error = doc.createElement("span");
+    error.className = "inline-wording-error";
+    error.setAttribute("role", "alert");
+    const save = doc.createElement("button"), cancel = doc.createElement("button");
+    save.type = cancel.type = "button";
+    save.textContent = "Save edit";
+    save.title = "Save the replacement locally and rebuild the preview.";
+    cancel.textContent = "Cancel";
+    cancel.title = "Restore the original text without saving.";
+    let saving = false;
+    const before = doc.createTextNode(original.data.slice(0, start)), after = doc.createTextNode(original.data.slice(end));
+    const close = () => {
+        editor.replaceWith(original);
+        before.remove();
+        after.remove();
+        inlineEdit = null;
+        updateBaseDiffToggle();
+        if (!origin.hasAttribute("tabindex")) origin.tabIndex = -1;
+        origin.focus({ preventScroll: true });
+        review.redraw();
+    };
+    async function commit() {
+        if (saving) return;
+        if (input.value === anchor.quote) { close(); return; }
+        saving = input.readOnly = save.disabled = cancel.disabled = true;
+        error.textContent = "";
+        try {
+            await api("inline-edit", { spec, anchor: anchor.element, quote: anchor.quote, sourceHash: selection.sourceHash,
+                fingerprint: anchor.fingerprint, replacement: input.value });
+        } catch (problem) {
+            error.textContent = problem.message;
+            input.readOnly = save.disabled = cancel.disabled = saving = false;
+            input.focus({ preventScroll: true });
+            return;
+        }
+        close();
+        await build();
+        notice("Inline edit saved locally.");
+    }
+    save.addEventListener("click", run(commit));
+    cancel.addEventListener("click", close);
+    editor.addEventListener("keydown", event => {
+        if (event.isComposing || (event.key !== "Escape" && !(event.key === "Enter" && event.target === input))) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!saving) {
+            if (event.key === "Escape") close();
+            else void run(commit)();
+        }
+    });
+    editor.append(input, save, cancel, error);
+    inlineEdit = editor;
+    updateBaseDiffToggle();
+    frame.contentWindow.getSelection().removeAllRanges();
+    original.replaceWith(before, editor, after);
+    input.focus({ preventScroll: true });
+    input.select();
 }
 frame.addEventListener("load", run(async () => {
     applyTheme();
@@ -312,6 +388,7 @@ baseDiffFrame.addEventListener("load", () => {
 });
 baseDiffToggle.addEventListener("change", run(async () => {
     if (!baseDiffToggle.checked) { exitBaseDiff(); notice("Showing the current specification."); return; }
+    if (inlineEdit) { baseDiffToggle.checked = false; throw new Error("Save or cancel the inline edit first."); }
     const request = ++baseDiffRequest;
     baseDiffPending = true;
     updateBaseDiffToggle();
@@ -436,6 +513,7 @@ const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, c
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
     getPreview: () => baseDiffFrame.hidden ? preview : null, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
     beforeRender: tracked.clear, afterRender: () => { tracked.repaint(); ruleCheck.repaint(); },
+    editInPlace, editingInPlace: () => !!inlineEdit,
     onSnapshot: (changes, fingerprint, findings, pr) => {
         if (baseDiffBase && pr?.baseHead !== baseDiffBase && pr?.baseHead !== linkedPR?.baseHead) {
             exitBaseDiff();
@@ -473,6 +551,7 @@ document.querySelectorAll("[data-instruction]").forEach(node => {
 });
 $("build").addEventListener("click", run(async () => { await build(); await review.loadRemote(); }));
 $("spec").addEventListener("change", run(async () => {
+    if (inlineEdit) { $("spec").value = currentSpec; throw new Error("Save or cancel the inline edit before switching specifications."); }
     if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }
     exitBaseDiff();
     tracked.clear();
@@ -492,6 +571,7 @@ $("rewrite").addEventListener("click", run(() => requestEdit(false)));
 $("ask").addEventListener("click", run(askSelection));
 $("manual").addEventListener("click", run(() => requestEdit(true)));
 $("undo").addEventListener("click", run(async () => {
+    if (inlineEdit) throw new Error("Save or cancel the inline edit before undoing another edit.");
     if (!await confirmAction("Undo last canvas edit?", "Restore the previous source only if the file has not changed since that edit. This does not rewrite Git history.")) return;
     await api("undo"); await build(); notice("Last accepted canvas edit undone locally.");
 }));

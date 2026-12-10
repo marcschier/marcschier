@@ -73,6 +73,27 @@ test("rule checks report exact findings and coverage gaps and prepare only verif
     await assert.rejects(checks.report({ id, coverage, findings: [] }), /no longer active/);
 });
 
+test("inline wording requires an exact current selection and records an undoable local edit", async t => {
+    const { workspace, root, file, content, refreshPreview } = await fixture(t);
+    const input = { spec: "Demo", anchor: "sec_1", quote: "requirement", replacement: "condition *A*",
+        fingerprint: workspace.previews.get("Demo").fingerprint, sourceHash: digest(content) };
+    await assert.rejects(workspace.saveInlineEdit({ ...input, quote: "missing text" }), /exact authored Markdown/);
+    await assert.rejects(workspace.saveInlineEdit({ ...input, anchor: "sec_2" }), /exact authored Markdown/);
+    await assert.rejects(workspace.saveInlineEdit({ ...input, replacement: "new\nparagraph" }), /single line/);
+    await writeFile(path.join(root, file), `${content}External edit.\r\n`);
+    await refreshPreview();
+    await assert.rejects(workspace.saveInlineEdit(input), /preview or source changed/);
+    assert.equal(workspace.state.requests.length, 0);
+    assert.equal(await workspace.source(file), `${content}External edit.\r\n`);
+    await writeFile(path.join(root, file), content);
+    await refreshPreview();
+    const accepted = await workspace.saveInlineEdit(input);
+    assert.equal(accepted.status, "accepted");
+    assert.equal(await workspace.source(file), content.replace("requirement", "condition \\*A\\*"));
+    await workspace.undo();
+    assert.equal(await workspace.source(file), content);
+});
+
 test("source ranges preserve CRLF and reject invalid lines", () => {
     assert.deepEqual(sourceRange("one\r\nsecond\nthird", 2, 2), { start: 5, end: 12 });
     assert.throws(() => sourceRange("one", 0, 1), /Invalid/);

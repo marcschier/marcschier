@@ -88,6 +88,13 @@ If no PR exists, you can keep drafting or choose **Open draft PR**. The canvas
 asks you to review the base, topic branch, and included commits and to authorize
 any push. It does not include uncommitted changes.
 
+For a quick wording edit, select plain text within one rendered paragraph,
+right-click, and choose **Edit text here**. **Save edit** (or Enter) writes the
+replacement to local Markdown and rebuilds the preview; **Cancel** (or Escape)
+leaves the source unchanged. The edit can be undone and is not published.
+Only exact source matches can be edited in place. Generated text and the
+PR-base redline remain read-only.
+
 Use **Edit or ask** on a selection or click the publisher's source pencil to
 open the contextual Markdown editor. Questions and rewrite requests start a
 private comment where you can ask follow-ups or request a change from an answer.

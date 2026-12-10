@@ -73,6 +73,7 @@ export async function startServer(workspace, spec, instanceId) {
                         break;
                     }
                     case "api/selection": result = await workspace.selection(input); break;
+                    case "api/inline-edit": result = await workspace.saveInlineEdit(input); break;
                     case "api/edit": result = await workspace.createEdit(input, instanceId); break;
                     case "api/question": result = await workspace.createQuestion(input, instanceId); break;
                     case "api/request": result = workspace.readRequest(input.id); break;
