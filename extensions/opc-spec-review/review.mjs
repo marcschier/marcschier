@@ -176,7 +176,24 @@ export class ReviewDesk {
         return jobs.map(job => job.id);
     }
 
-    async decideChange({ id, batchId, accept }, run, skipped) {
+    async decideChange({ id, batchId, accept, replacements, version }, run, skipped) {
+        if (replacements !== undefined) {
+            return this.ws.exclusive(async () => {
+                const spec = batchId ? this.batch(batchId).job.spec : this.ws.readRequest(id).spec;
+                const change = this.snapshot(spec).changes.find(change => change.id === id && change.batchId === batchId);
+                check(accept && change && version === change.version, "The proposal changed. Reopen it before applying.");
+                check(Array.isArray(replacements) && replacements.length === change.edits.length && replacements.every((text, i) =>
+                    typeof text === "string" && text.length < 2_000_000 &&
+                    (change.edits[i].file === rulesFile ? text === change.edits[i].replacement : !same(text, change.edits[i].original))),
+                "Each proposed source edit must change its original text. Saved rules are reviewed separately.");
+                const locked = task => task();
+                if (!batchId) return this.ws.decide(id, true, locked, replacements[0]);
+                const { job } = this.batch(batchId);
+                const itemId = job.tracked ? job.items[0].id : id;
+                return this.applyBatch({ id: batchId, items: [itemId], confirm: true, confirmExpanded: itemId },
+                    locked, undefined, replacements.filter((_, i) => change.edits[i].file !== rulesFile));
+            });
+        }
         if (!batchId) return this.ws.decide(id, accept, run);
         const { job } = this.batch(batchId);
         const item = job.tracked && job.id === id ? job.items[0] : job.items.find(item => item.id === id);
@@ -200,7 +217,8 @@ export class ReviewDesk {
                 .sort(([, a], [, b]) => span(a) - span(b));
             if (candidates.length && (candidates.length === 1 || span(candidates[0][1]) < span(candidates[1][1]))) anchor = candidates[0][0];
         }
-        return { ...info, anchor, complex: expanded, edits: edits.map(({ file, original, replacement, relatedReason }) => ({ file, original, replacement, relatedReason })) };
+        const shown = edits.map(({ file, original, replacement, relatedReason }) => ({ file, original, replacement, relatedReason }));
+        return { ...info, anchor, complex: expanded, version: digest(JSON.stringify(shown)), edits: shown };
     }
 
     trackedChanges(spec, local, preview, batches) {
@@ -991,7 +1009,7 @@ For other items report edit (one replacement limited to the original range), rep
         return { pr, remote };
     }
 
-    async applyBatch(input, run = task => this.ws.exclusive(task), skipped) {
+    async applyBatch(input, run = task => this.ws.exclusive(task), skipped, replacements) {
         return run(async () => {
             check(input.confirm === true && Array.isArray(input.items) && input.items.length, "Confirm applying selected proposals locally.");
             const { job, record } = this.batch(input.id);
@@ -1019,9 +1037,13 @@ For other items report edit (one replacement limited to the original range), rep
             };
             const projectRuleEdit = edit => project({ ...edit, spec: job.spec, fingerprint: job.document.fingerprint }, job.writes);
             const reviewedDocument = () => this.ws.projectRange({ spec: job.spec, fingerprint: job.document?.fingerprint }, { fingerprint });
-            if (edits.some(expandedProposal)) {
+            const proposedEdits = item => item.edits ?? [{ ...item.target.source, replacement: item.replacement }];
+            const reviewedEdits = item => proposedEdits(item).map((edit, index) =>
+                replacements ? { ...edit, replacement: replacements[index] } : edit);
+            if (edits.some(item => expandedProposal(item) || replacements && reviewedEdits(item)
+                .some(edit => structuralEdit(edit.original, edit.replacement)))) {
                 check(edits.length === 1 && input.confirmExpanded === edits[0].id, "Approve one larger change by itself.");
-                for (const pending of job.items.filter(item => pendingProposal(item) && !expandedProposal(item) && !skipped?.has(item.id))) {
+                for (const pending of job.items.filter(item => !edits.includes(item) && pendingProposal(item) && !expandedProposal(item) && !skipped?.has(item.id))) {
                     const applicable = pending.rule
                         ? reviewedDocument() && (await Promise.all(pending.edits.map(projectRuleEdit))).every(Boolean)
                         : await project(pending.target.source);
@@ -1048,14 +1070,13 @@ For other items report edit (one replacement limited to the original range), rep
                     const current = this.ruleRequest(record, pr, thread, registry, prior);
                     check(current.request === item.target.rule.request && !current.error, "The rule request changed. Address the current thread in a new batch.");
                     for (const request of item.target.rule.consume) rulesAfter = writeRule(rulesAfter, item.target.rule.id, item.rule, item.target.rule.thread, request);
-                    for (const edit of item.edits) {
+                    for (const edit of reviewedEdits(item)) {
                         const source = await projectRuleEdit(edit);
                         check(source, "A rule edit overlaps an applied edit. Rebuild and address the current content.");
                         if (!source.reused) groups.get(edit.file).items.push(source);
                     }
                 } else {
-                    const proposals = item.state === "expanded" ? item.edits : [{ ...item.target.source, replacement: item.replacement }];
-                    for (const proposal of proposals) {
+                    for (const proposal of reviewedEdits(item)) {
                         const source = await project(proposal);
                         check(source, "Publication inputs changed or a proposal overlaps an applied edit. Rebuild and address the current content.");
                         groups.get(proposal.file).items.push({ ...source, itemId: item.id });

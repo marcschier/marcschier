@@ -46,22 +46,20 @@ export function rangeFor(node, quote) {
     return range;
 }
 
-export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, diff, rebuild, requestCard,
-    beforeRender, afterRender, onSnapshot, editInPlace, editingInPlace }) {
+export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, requestCard,
+    beforeRender, afterRender, onSnapshot, editInPlace, editingInPlace, openSource, reviewChange }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
-    const checked = new Set(), chosenEdits = new Map(), replyInputs = new Map(), questionInputs = new Map();
+    const checked = new Set(), replyInputs = new Map(), questionInputs = new Map();
     const collapsedThreads = new Map();
     let preferencesLoaded = false, revealed;
     const args = input => ({ spec: getSpec(), ...input });
     const call = (action, input) => api(action, args(input));
-    const newCommentHelp = $("selection-comment").title;
 
     function setAnchorTarget(id) {
         editingAnchor = id;
         const command = $("selection-comment");
-        command.textContent = id ? "Use selection as anchor" : "Comment on selection";
-        command.title = id ? "Move the existing comment's anchor to the current selection." : newCommentHelp;
+        command.hidden = !id;
     }
     const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.pr.readOnly && !snapshot.stale && !snapshot.needsRefresh;
     const batchEligible = (thread, open) => !thread.resolved && (thread.local
@@ -88,7 +86,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const range = quote && current.rangeCount ? current.getRangeAt(0) : null;
         if (node.closest(".tracked-mark") || range && [...doc.querySelectorAll(".tracked-mark")].some(mark => range.intersectsNode(mark))) {
             selection = null;
-            $("edit-selection").disabled = $("new-comment").disabled = $("selection-comment").disabled = true;
+            $("selection-comment").disabled = true;
             return null;
         }
         selection = { element: mapped?.id ?? "", quote, locator: nodePath(block), context: plain(block.textContent).slice(0, 500),
@@ -99,8 +97,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             } : {}),
             fingerprint: preview.fingerprint };
         focusOrigin = node;
-        $("edit-selection").disabled = !mapped || selection.across;
-        $("new-comment").disabled = $("selection-comment").disabled = false;
+        $("selection-comment").disabled = false;
         return selection;
     }
     function startComposer(anchor) {
@@ -117,7 +114,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (node?.isConnected) {
             if (!node.hasAttribute("tabindex")) node.tabIndex = -1;
             node.focus({ preventScroll: true });
-        } else $("new-comment").focus();
+        } else frame.focus();
     }
     function closeComposer() {
         $("comment-composer").hidden = true; $("comment-body").value = "";
@@ -154,6 +151,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             exact.startOffset === range.startOffset && exact.endContainer === target && exact.endOffset === range.endOffset;
         contextSelection = { anchor, origin: focusOrigin ?? doc.activeElement, range: eligible ? range.cloneRange() : null };
         $("context-inline-edit").disabled = !eligible;
+        $("edit-selection").disabled = !mapped || mapped.generated || anchor.across;
+        $("context-ask").disabled = !mapped || anchor.across;
         const menu = $("selection-menu");
         const viewport = frame.getBoundingClientRect();
         const x = viewport.left + frame.clientLeft + (clicked ? event.clientX : rectangles[0]?.left ?? event.clientX);
@@ -165,14 +164,16 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     function prPanel(open) {
         $("pr-panel").hidden = !open; $("pr-tools").setAttribute("aria-expanded", String(open));
-        if (open) (snapshot?.pr ? $("close-pr") : $("pr-target")).focus();
-        else $("pr-tools").focus();
+        if (open) {
+            $("pr-panel").scrollIntoView({ block: "nearest" });
+            (snapshot?.pr ? $("close-pr") : $("pr-target")).focus();
+        } else $("pr-tools").closest("details").querySelector("summary").focus();
     }
     function prInfo() {
         const pr = snapshot?.pr;
         $("publish").disabled = !!pr?.readOnly;
         $("pr-unlinked").hidden = !!pr; $("pr-linked").hidden = !pr;
-        $("comments-github").textContent = pr ? `PR #${pr.number}` : "Link a PR";
+        $("pr-tools").textContent = pr ? `Pull request #${pr.number}` : "Pull request";
         const info = $("pr-info");
         info.replaceChildren();
         if (pr) {
@@ -377,7 +378,6 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     const editableProposal = item => ["edit", "expanded", "rule"].includes(item.state) &&
         !item.stale && !item.applied && !item.appliedRule && !item.publishedReply;
-    const ordinaryProposal = item => editableProposal(item) && !item.expanded;
     const pendingReply = item => (item.state === "reply" || item.applied || item.appliedRule) &&
         !item.publishedReply && !item.replyWrite;
     function threadCard(thread, open) {
@@ -418,11 +418,6 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         if (batchEligible(thread, open)) actions.append(labeledCheck("Select", checked.has(thread.key), value => {
             if (value) checked.add(thread.key); else checked.delete(thread.key);
             $("address-selected").disabled = !checked.size;
-        }));
-        $("context-inline-edit").addEventListener("click", run(async () => {
-            const selected = contextSelection;
-            closeSelectionMenu();
-            if (selected?.range) await editInPlace(selected.anchor, selected.range);
         }));
         card.append(header, body);
         renderCollapsed(threadCollapsed(thread));
@@ -503,13 +498,6 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
                 await call("thread-update", { action: "discard", id: thread.root }); await update();
             }, "Remove this local comment and its replies."));
             body.append(edit, save);
-            if (open && thread.state === "staged") controls.append(button("Post this inline comment...", () => submit(thread.root), "Check placement and confirm posting this comment on the PR diff."));
-            if (open) controls.append(button("Post as PR conversation note...", async () => {
-                const preview = await call("note-preview", { id: thread.root });
-                if (!await confirmAction("Post a conversation note?", `Post as ${preview.viewer} on PR #${preview.pr.number}. This is not inline.\n\n${preview.body}`)) return;
-                await call("note-post", { id: thread.root, viewer: preview.viewer, revision: rev(preview.pr), body: preview.body, confirm: true });
-                await loadRemote();
-            }, "Review and confirm posting this as a PR conversation note instead of an inline comment."));
         }
         if (!thread.resolved && (thread.local || open && thread.rootId) && !snapshot.threadWrites[thread.id]) {
             const reply = element("textarea"); reply.rows = 2; reply.setAttribute("aria-label", `Reply to ${thread.author}`);
@@ -572,7 +560,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("comment-count").hidden = !threads.length;
         $("stage-review").hidden = !snapshot.drafts.some(item => item.state === "draft" && !item.conversation && !item.resolved && !item.noteWrite);
         $("submit-review").hidden = !open || !snapshot.drafts.some(item => item.state === "staged" && !item.noteWrite && !item.resolved);
-        $("address-all").hidden = $("address-selected").hidden = !present.size;
+        $("post-note").hidden = !open || !snapshot.drafts.some(item => !item.conversation && !item.noteWrite && ["draft", "staged"].includes(item.state));
+        $("address-all").disabled = !present.size;
         $("address-selected").disabled = !checked.size;
         const filter = $("thread-filter").value;
         const visible = threads.filter(item => item.key === revealed || (listMode
@@ -585,108 +574,21 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         return true;
     }
 
-    function selectedEdits(job) {
-        const available = job.items.filter(ordinaryProposal).map(item => item.id);
-        const selected = chosenEdits.get(job.id);
-        return selected ? new Set(available.filter(id => selected.has(id))) : new Set(available);
-    }
-
-    async function applyEdits(job, selected, sendRules = false) {
-        if (!selected.size) throw new Error("Select one or more compatible proposals.");
-        const expanded = job.items.find(item => item.expanded && selected.has(item.id));
-        if (expanded && (selected.size !== 1 || job.items.some(ordinaryProposal)))
-            throw new Error("Apply the ordinary proposals first, then approve one larger change at a time.");
-        const rules = job.items.filter(item => item.state === "rule" && selected.has(item.id));
-        const pr = snapshot.pr;
-        if (sendRules && (!rules.length || job.revision === null || !prOpen())) throw new Error("Select rules from an open linked review before posting replies.");
-        const viewer = sendRules ? await call("review-viewer") : null;
-        if (sendRules && !viewer) throw new Error("GitHub did not identify the posting account.");
-        const detail = expanded ? `${expanded.body}\n\nThis proposal goes beyond the comment's context. Apply only this proposal locally? ` :
-            `Apply ${selected.size} reviewed proposals${rules.length ? ", including rules.md and the selected rules' document edits" : ""}. `;
-        const changes = expanded && largerChangeDetails(expanded);
-        if (!await confirmAction(expanded ? (sendRules ? "Allow this larger change and reply?" : "Allow this larger change?") :
-            (sendRules ? "Apply and reply with these rules?" : "Apply selected proposals locally?"), detail +
-            (sendRules ? `Reply with the exact saved rules on PR #${pr.number} as ${viewer}. Replies without a GitHub thread stay local. No source changes are pushed.` :
-                "Nothing is published or posted."), changes)) return;
-        await call("batch-apply", { id: job.id, items: [...selected], confirm: true, ...(expanded && { confirmExpanded: expanded.id }) });
-        await rebuild();
-        if (!sendRules) return;
-        const ready = await call("batch-ready", { id: job.id });
-        if (ready.viewer !== viewer || rev(ready.pr) !== rev(pr)) throw new Error("Changes saved locally, but the PR or account changed. Review prepared replies before posting.");
-        const entries = ready.entries.filter(item => item.rule && !item.reason && rules.some(rule => rule.id === item.id));
-        if (entries.length !== rules.length) throw new Error("Changes saved locally. Some rule replies aren't ready; check the originating comments.");
-        const result = await call("batch-reply", { id: job.id, entries, revision: rev(pr), viewer, confirm: true });
-        await loadRemote();
-        replyResult(result);
-    }
-
-    function largerChangeDetails(item) {
-        const details = element("div");
-        if (item.proposedRule) details.append(element("h3", "rules.md"),
-            diff(item.ruleRequest.previous ?? "", item.proposedRule));
-        const edits = item.edits ?? [{ ...item.source, replacement: item.replacement }];
-        for (const edit of edits) {
-            details.append(element("h3", edit.file));
-            if (edit.relatedReason) details.append(element("p", `Related file: ${edit.relatedReason}`, "hint"));
-            details.append(diff(edit.original, edit.replacement));
-        }
-        return details;
-    }
-
     function batchItem(job, item) {
         const row = element("section", undefined, "reply batch-item");
         const local = job.revision === null;
         const status = item.state === "queued" ? job.state : ["edit", "expanded", "reply"].includes(item.state) ? "Draft reply" : item.state;
         row.append(element("p", `Copilot · ${status}`, "meta"));
         if (item.body && !item.localReply && !item.publishedReply) row.append(element("p", item.body, "body"));
-        if (item.state === "edit" && item.source) {
-            const details = element("details");
-            details.append(element("summary", `Proposed edit · ${item.source.file}`), diff(item.source.original, item.replacement));
-            row.append(details);
-        }
-        if (item.state === "expanded") for (const edit of item.edits) {
-            const details = element("details");
-            details.append(element("summary", `${edit.relatedReason ? "Related edit" : "Proposed edit"} · ${edit.file}`));
-            if (edit.relatedReason) details.append(element("p", edit.relatedReason, "hint"));
-            details.append(diff(edit.original, edit.replacement));
-            row.append(details);
-        }
         if (item.applied) row.append(element("p", "Applied locally", "meta"));
         if (item.stale) row.append(element("p", "Source changed or overlaps another edit. Re-anchor if needed and request a new proposal.", "hint"));
         if (item.ruleRequest) {
             const { id, previous } = item.ruleRequest;
             row.append(element("p", `${previous ? "Revise" : "Create"} ${id}`, "meta"));
-            if (item.proposedRule) {
-                const rule = element("details"); rule.open = true;
-                rule.append(element("summary", `rules.md · ${item.rule.group}`),
-                    previous ? diff(previous, item.proposedRule) : element("pre", item.proposedRule));
-                row.append(rule);
-                for (const edit of item.edits) {
-                    const source = element("details");
-                    source.append(element("summary", edit.file), diff(edit.original, edit.replacement));
-                    row.append(source);
-                }
-                if (!item.edits.length) row.append(element("p", "No document changes proposed for this rule.", "hint"));
-                if (item.appliedRule) row.append(element("p", "Rule saved locally", "meta"));
-            }
+            if (item.appliedRule) row.append(element("p", "Rule saved locally", "meta"));
         }
-        if (["complete", "applied"].includes(job.state) && editableProposal(item) && item.expanded) {
-            const wait = job.items.some(ordinaryProposal);
-            row.append(element("p", wait ? "Larger change: apply the ordinary proposals first." : "Larger change: review the edits and approve this proposal separately.", "hint"));
-            const apply = button("Review larger change...", () => applyEdits(job, new Set([item.id])),
-                wait ? "Apply the ordinary proposals in this batch first." : "Review the full diff and confirm applying this larger change locally.");
-            apply.disabled = wait;
-            row.append(apply);
-            if (item.state === "rule" && !local && !wait && prOpen()) row.append(button("Review larger change and reply...", () => applyEdits(job, new Set([item.id]), true), "Review the full diff and confirm applying the rule and replying to its thread."));
-        }
-        if (["complete", "applied"].includes(job.state) && ordinaryProposal(item)) {
-            const isRule = item.state === "rule";
-            row.append(labeledCheck(isRule ? "Include rule and all its document edits" : "Include in batch apply", selectedEdits(job).has(item.id), value => {
-                const selected = selectedEdits(job);
-                if (value) selected.add(item.id); else selected.delete(item.id);
-                chosenEdits.set(job.id, selected);
-            }), button(isRule ? "Apply this rule locally..." : "Apply this edit locally...", () => applyEdits(job, new Set([item.id])), "Review and confirm applying this proposal without posting a reply."));
-        }
+        if (["complete", "applied"].includes(job.state) && ["edit", "expanded", "rule"].includes(item.state) && !item.applied && !item.appliedRule)
+            row.append(button("Review change", () => reviewChange(item.id), "Open this proposal in the review window."));
         if (item.localReply || item.publishedReply) row.append(element("p", item.publishedReply ? "Reply posted on PR" : "Reply saved locally", "meta"));
         if (item.publishedReply?.url) row.append(link("View reply", item.publishedReply.url));
         if (item.replyError || item.replyWrite && !item.publishedReply) row.append(element("p", item.replyError ?? "Reply outcome unknown; refresh GitHub.", "hint"));
@@ -709,13 +611,6 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             card.append(element("h3", `${local ? "Address local drafts" : "Address comments"} · ${job.state}`), element("p", `${job.items.filter(item => item.state !== "queued").length} of ${job.items.length} outcomes`, "meta"));
             if (job.error) card.append(element("p", job.error, "hint"));
             if (["queued", "running"].includes(job.state)) card.append(button("Cancel batch", async () => { await call("batch-cancel", { id: job.id }); await update(true); }, "Stop collecting proposals for this batch."));
-            if (["complete", "applied"].includes(job.state) && job.items.some(ordinaryProposal)) {
-                const hasRules = job.items.some(item => item.state === "rule" && ordinaryProposal(item));
-                if (hasRules && !local && open) card.append(button("Apply and reply with rules...", () => applyEdits(job, selectedEdits(job), true), "Confirm applying the selected proposals and replying with the saved rules."));
-                card.append(button(hasRules ? "Apply selected proposals locally..." : "Apply selected edits locally...", () => applyEdits(job, selectedEdits(job)), "Review and confirm applying the selected proposals without posting replies."));
-            }
-            if (["complete", "applied"].includes(job.state) && job.items.some(item => item.expanded && editableProposal(item)))
-                card.append(element("p", "Review larger changes on their comments after applying the ordinary proposals.", "hint"));
             if (!local && open && ["complete", "applied", "cancelled"].includes(job.state) && job.items.some(pendingReply))
                 card.append(button("Review prepared replies...", () => replyDialog(job.id), "Read and select prepared replies before approving them."));
             return card;
@@ -828,6 +723,11 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
         }
     });
+    $("context-inline-edit").addEventListener("click", run(async () => {
+        const selected = contextSelection;
+        closeSelectionMenu();
+        if (selected?.range) await editInPlace(selected.anchor, selected.range);
+    }));
     $("context-comment").addEventListener("click", run(() => {
         const selected = contextSelection;
         closeSelectionMenu();
@@ -836,8 +736,12 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             startComposer(selected.anchor);
         }
     }));
+    for (const [command, ask] of [["edit-selection", false], ["context-ask", true]]) $(command).addEventListener("click", run(async () => {
+        const selected = contextSelection;
+        closeSelectionMenu();
+        if (selected) await openSource(selected.anchor, ask);
+    }));
     $("selection-comment").addEventListener("click", run(startOrReanchor));
-    $("new-comment").addEventListener("click", run(startOrReanchor));
     $("cancel-comment").addEventListener("click", closeComposer);
     $("comment-body").addEventListener("keydown", event => {
         if (event.key === "Escape") { event.preventDefault(); closeComposer(); }
@@ -861,7 +765,6 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     $("thread-filter").addEventListener("change", run(savePreferences));
     $("thread-sort").addEventListener("change", run(savePreferences));
     $("pr-tools").addEventListener("click", () => prPanel($("pr-panel").hidden));
-    $("comments-github").addEventListener("click", () => prPanel(true));
     $("keep-drafting").addEventListener("click", () => prPanel(false));
     $("close-pr").addEventListener("click", () => prPanel(false));
     $("refresh-comments").addEventListener("click", run(loadRemote));
@@ -888,22 +791,41 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         notice("Draft PR request queued. Your drafts remain local; link the resulting PR once it is ready.");
     }));
     $("stage-review").addEventListener("click", run(async () => { await call("stage-all"); await update(true); notice("Comments staged locally."); }));
-    async function submit(single) {
+    function chooseFeedback(label, choices) {
+        const field = element("label", label), picker = element("select");
+        for (const [value, name] of choices) picker.add(new Option(name, value));
+        field.append(picker);
+        return { field, picker };
+    }
+
+    async function submit() {
         const plan = await call("review-submission");
-        const entries = single ? plan.entries.filter(item => item.id === single) : plan.entries;
-        const eligible = entries.filter(item => !item.reason);
+        const eligible = plan.entries.filter(item => !item.reason);
         const included = eligible.map(item => `${item.path}:${item.line} · ${item.body.slice(0, 90)}`).join("\n");
-        const excluded = entries.filter(item => item.reason).map(item => `${item.body.slice(0, 90)} · ${item.reason}`).join("\n");
+        const excluded = plan.entries.filter(item => item.reason).map(item => `${item.body.slice(0, 90)} · ${item.reason}`).join("\n");
         const detail = `PR #${plan.pr.number} · ${plan.viewer}\n\n${eligible.length} eligible\n${included}\n\nExcluded:\n${excluded || "None"}`;
-        if ((!single && !plan.enabled) || !eligible.length) {
-            notice(`${!single && !plan.enabled ? "Bulk inline submission is disabled on this host. Post eligible comments from their Thread actions. " : ""}${detail}`, true);
-            return;
-        }
-        if (!await confirmAction(single ? "Post this inline PR comment?" : "Submit this GitHub review?", detail)) return;
-        await call("review-submit", { single, confirm: true, revision: rev(plan.pr), viewer: plan.viewer, entries: eligible.map(item => [item.id, item.body, item.path, item.line]) });
+        if (!eligible.length) { notice(detail, true); return; }
+        const choices = eligible.map(item => [item.id, `${item.path}:${item.line} · ${plain(item.body).slice(0, 90)}`]);
+        if (plan.enabled && choices.length > 1) choices.push(["", "All eligible comments"]);
+        const { field, picker } = chooseFeedback("Staged feedback to post", choices);
+        if (!await confirmAction("Post staged feedback to GitHub?", detail, field)) return;
+        const single = picker.value || undefined;
+        const selected = single ? eligible.filter(item => item.id === single) : eligible;
+        await call("review-submit", { single, confirm: true, revision: rev(plan.pr), viewer: plan.viewer,
+            entries: selected.map(item => [item.id, item.body, item.path, item.line]) });
         await loadRemote();
     }
-    $("submit-review").addEventListener("click", run(() => submit()));
+    $("submit-review").addEventListener("click", run(submit));
+    $("post-note").addEventListener("click", run(async () => {
+        const drafts = snapshot.drafts.filter(item => !item.conversation && !item.noteWrite && ["draft", "staged"].includes(item.state));
+        if (!drafts.length) return;
+        const { field, picker } = chooseFeedback("Local comment", drafts.map(item => [item.id, plain(item.body).slice(0, 120)]));
+        if (!await confirmAction("Choose a conversation note", "This will not attach the comment to an inline location.", field)) return;
+        const preview = await call("note-preview", { id: picker.value });
+        if (!await confirmAction("Post this conversation note?", `Post as ${preview.viewer} on PR #${preview.pr.number}.\n\n${preview.body}`)) return;
+        await call("note-post", { id: picker.value, viewer: preview.viewer, revision: rev(preview.pr), body: preview.body, confirm: true });
+        await loadRemote();
+    }));
     $("address-all").addEventListener("click", run(() => address(true)));
     $("address-selected").addEventListener("click", run(() => address(false)));
 
@@ -925,8 +847,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             preferencesLoaded = false; revealed = null;
             selection = null; setAnchorTarget(null); active = null; snapshot = null; checked.clear(); signature = ""; conversationSignature = "";
             $("comment-composer").hidden = true; $("comment-body").value = ""; composerAnchor = null;
-            replyInputs.clear(); questionInputs.clear(); chosenEdits.clear(); document.querySelector(".reply-review")?.remove();
-            $("new-comment").disabled = $("selection-comment").disabled = $("edit-selection").disabled = true;
+            replyInputs.clear(); questionInputs.clear(); document.querySelector(".reply-review")?.remove();
+            $("selection-comment").disabled = true;
         },
         mount() {
             const doc = frame.contentDocument;

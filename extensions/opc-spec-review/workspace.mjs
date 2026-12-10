@@ -599,7 +599,7 @@ export class ReviewWorkspace {
             return { requestId, status: request.status };
         });
     }
-    async decide(id, accept, run = task => this.exclusive(task)) {
+    async decide(id, accept, run = task => this.exclusive(task), replacement) {
         return run(async () => {
             await this.assertBranch();
             const request = this.state.requests.find(item => item.id === id);
@@ -612,7 +612,7 @@ export class ReviewWorkspace {
             const before = await this.source(request.file);
             const current = this.projectRange(request, { sourceHash: digest(before) });
             check(current, "Source changed since this draft was opened. Select the current text before staging another proposal.");
-            return this.#writeEdit(request, current, before);
+            return this.#writeEdit(request, replacement === undefined ? current : { ...current, replacement }, before);
         });
     }
 
@@ -624,7 +624,7 @@ export class ReviewWorkspace {
             check(typeof replacement === "string" && replacement.trim() === replacement && replacement.length > 0 &&
                 replacement.length <= 4000 && !/[\p{Cc}]/u.test(replacement), "Enter a single line of replacement text without leading or trailing whitespace.");
             const selected = await this.selection({ spec, anchor, quote });
-            check(!selected.generated && selected.exact, "This selection does not map to exact authored Markdown. Use Edit or ask.");
+            check(!selected.generated && selected.exact, "This selection does not map to exact authored Markdown. Use Edit Markdown.");
             check(this.previews.get(spec).fingerprint === fingerprint && selected.sourceHash === sourceHash,
                 "The preview or source changed. Cancel and select the current text again.");
             const before = await this.source(selected.file);
@@ -648,6 +648,7 @@ export class ReviewWorkspace {
         await this.fingerprintChanges(request.spec, [change]);
         if (register) this.state.requests.push(request);
         this.state.accepted.push(change);
+        request.replacement = current.replacement;
         request.status = "applying";
         await this.save();
         check(digest(await this.source(request.file)) === beforeHash, "Source changed before writing. Use Undo to recover.");

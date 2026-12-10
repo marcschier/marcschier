@@ -10,6 +10,7 @@ let renderedPreview, renderedSpec, restorePosition;
 const readerPositions = new Map();
 const frame = $("document");
 const baseDiffFrame = $("pr-base-document"), baseDiffToggle = $("pr-base-diff");
+const previewView = $("preview-view");
 let linkedPR, baseDiffPending = false, baseDiffBase, baseDiffRequest = 0;
 let inlineEdit;
 const darkMode = $("dark-mode");
@@ -123,7 +124,14 @@ function restoreReader(position) {
     if (toc) toc.scrollTop = position.toc;
     window.scrollTo({ left: position.outerX, top: position.outerY, behavior: "instant" });
 }
-function notice(message, error = false) { $("notice").textContent = message; $("notice").classList.toggle("error", error); }
+function notice(message, error = false) {
+    const status = $("notice");
+    status.textContent = message;
+    status.classList.toggle("error", error);
+    status.classList.remove("expanded");
+    $("notice-toggle").hidden = !message.includes("\n") && status.scrollWidth <= status.clientWidth;
+    $("notice-toggle").setAttribute("aria-expanded", "false");
+}
 function updateBaseDiffToggle() {
     baseDiffToggle.disabled = busy || baseDiffPending || !!inlineEdit || !preview || !linkedPR;
     baseDiffToggle.title = !linkedPR ? "Link a pull request to compare its base." :
@@ -131,7 +139,7 @@ function updateBaseDiffToggle() {
 }
 function exitBaseDiff() {
     ++baseDiffRequest;
-    baseDiffToggle.checked = false;
+    if (previewView.value === "base") previewView.value = "current";
     if (baseDiffFrame.hidden) return;
     baseDiffBase = undefined;
     baseDiffFrame.hidden = true;
@@ -141,11 +149,15 @@ function exitBaseDiff() {
     review.redraw();
 }
 function tab(name) {
-    tracked.show(name === "tracked");
+    if (name === "tracked") { showTracked(); return; }
     ruleCheck.repaint();
     document.querySelectorAll(".tab").forEach(item => { item.hidden = item.id !== `tab-${name}`; });
     document.querySelectorAll("[data-tab]").forEach(item => item.setAttribute("aria-expanded", String(item.dataset.tab === name)));
     if (name) $(`tab-${name}`)?.scrollIntoView({ block: "nearest" });
+}
+function showTracked(id) {
+    if (inlineEdit) throw new Error("Save or cancel the inline edit first.");
+    tracked.open(id);
 }
 async function api(action, input = {}) {
     const response = await fetch(`${base}api/${action}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Review-Key": token }, body: JSON.stringify(input) });
@@ -230,7 +242,7 @@ async function build() {
     } catch (error) {
         preview = null; $("preview-status").textContent = "Build failed - preview not editable";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
-        $("new-comment").disabled = $("selection-comment").disabled = $("edit-selection").disabled = true;
+        $("selection-comment").disabled = true;
         throw error;
     } finally { busy = false; $("build").disabled = false; $("spec").disabled = false; await refresh(); }
 }
@@ -264,7 +276,7 @@ async function editInPlace(anchor, range) {
     const selection = await api("selection", { spec, anchor: anchor.element, quote: anchor.quote });
     if (busy || inlineEdit || preview !== snapshot || !baseDiffFrame.hidden || !original.isConnected ||
         original.data.slice(start, end) !== anchor.quote) throw new Error("The selection changed. Select the text again to edit it.");
-    if (selection.generated || !selection.exact) throw new Error("This selection does not map to exact authored Markdown. Use Edit or ask.");
+    if (selection.generated || !selection.exact) throw new Error("This selection does not map to exact authored Markdown. Use Edit Markdown.");
     const doc = original.ownerDocument, origin = original.parentElement;
     const editor = doc.createElement("span");
     editor.className = "inline-wording";
@@ -386,9 +398,12 @@ baseDiffFrame.addEventListener("load", () => {
         event.preventDefault();
     });
 });
-baseDiffToggle.addEventListener("change", run(async () => {
-    if (!baseDiffToggle.checked) { exitBaseDiff(); notice("Showing the current specification."); return; }
-    if (inlineEdit) { baseDiffToggle.checked = false; throw new Error("Save or cancel the inline edit first."); }
+previewView.addEventListener("change", run(async () => {
+    if (previewView.value === "tracked") { exitBaseDiff(); tracked.show(true); return; }
+    tracked.close();
+    tracked.show(false);
+    if (previewView.value !== "base") { exitBaseDiff(); notice("Showing the current specification."); return; }
+    if (inlineEdit) { previewView.value = "current"; throw new Error("Save or cancel the inline edit first."); }
     const request = ++baseDiffRequest;
     baseDiffPending = true;
     updateBaseDiffToggle();
@@ -418,10 +433,10 @@ async function requestEdit(manual) {
         spec: currentSpec, anchor: selected.anchor, quote: selected.quote, sourceHash: selected.sourceHash, instruction,
         ...(manual ? { replacement: $("source").value } : {}),
     });
-    if (manual) tab("drafts");
+    if (manual) { await review.update(true); showTracked(request.id); }
     else await review.showComment(request.commentId);
     await refresh();
-    notice(manual ? "Manual draft staged in Activity." : "Rewrite queued. Its proposal will appear on the comment.");
+    notice(manual ? "Manual draft staged for review." : "Rewrite queued. Its proposal will appear on the comment.");
 }
 async function askSelection() {
     if (!selected) throw new Error("Select specification text first.");
@@ -474,18 +489,11 @@ function requestCard(item, inputs = new Map()) {
         else card.append(element("p", "You can ask follow-ups about generated content. To change it, edit its owning manifest or model through the source workflow.", "hint"));
     }
     if (item.status === "proposed") {
-        card.append(diff(item.original, item.replacement));
-        const detail = element("details"); detail.append(element("summary", "Full replacement Markdown"), element("pre", item.replacement)); card.append(detail);
         if (item.stale) card.append(element("p", "The proposal no longer matches the source. Re-anchor the comment and request a new change.", "hint"));
-        else card.append(button("Accept locally", async () => {
-            await api("decide", { id: item.id, accept: true });
-            notice("Accepted locally. Rebuilding the published preview...");
-            currentSpec = item.spec; $("spec").value = currentSpec;
-            await build();
-        }, "Apply this proposal to the local Markdown without publishing it."));
+        card.append(button("Review change", () => showTracked(item.id), "Open this proposal in the review window."));
     }
     const reject = async () => { await api("decide", { id: item.id, accept: false }); await review.update(true); await refresh(); };
-    if (item.kind === "edit" && ["queued", "proposed"].includes(item.status)) card.append(button("Reject", reject, "Discard this proposed edit without changing the source."));
+    if (item.kind === "edit" && item.status === "queued") card.append(button("Cancel rewrite", reject, "Stop waiting for this rewrite."));
     if (item.kind === "question" && item.status === "queued") card.append(button("Cancel question", reject, "Stop waiting for an answer to this question."));
     if (item.status === "applying") card.append(element("p", "An interrupted save may have occurred. Undo accepted edit can recover it if no external edit intervened."));
     return card;
@@ -513,6 +521,10 @@ const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, c
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
     getPreview: () => baseDiffFrame.hidden ? preview : null, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
     beforeRender: tracked.clear, afterRender: () => { tracked.repaint(); ruleCheck.repaint(); },
+    reviewChange: showTracked, openSource: async (anchor, ask) => {
+        await select(anchor.element, anchor.quote);
+        (ask || selected.generated ? $("instruction") : $("source")).focus();
+    },
     editInPlace, editingInPlace: () => !!inlineEdit,
     onSnapshot: (changes, fingerprint, findings, pr) => {
         if (baseDiffBase && pr?.baseHead !== baseDiffBase && pr?.baseHead !== linkedPR?.baseHead) {
@@ -523,28 +535,31 @@ const review = reviewUI({ $, api, run, element, button, link, confirmAction, not
         updateBaseDiffToggle();
         tracked.update(changes, fingerprint); ruleCheck.update(findings);
     } });
-document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
+document.querySelectorAll("[data-tab]").forEach(node => node.addEventListener("click", () => {
     tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
 }));
-const moreTools = document.querySelector(".overflow");
-moreTools.addEventListener("click", event => {
+document.querySelectorAll(".overflow").forEach(menu => menu.addEventListener("click", event => {
     const command = event.target.closest("button");
     if (!command || command.disabled) return;
     const restoreFocus = command === document.activeElement;
-    moreTools.open = false;
-    if (restoreFocus) moreTools.querySelector("summary").focus();
-}, { capture: true });
+    menu.open = false;
+    if (restoreFocus) menu.querySelector("summary").focus();
+}, { capture: true }));
 document.querySelectorAll("[data-close-drawer]").forEach(node => node.addEventListener("click", () => {
     const active = document.querySelector("[data-tab][aria-expanded=true]");
     tab(null);
     (active?.closest(".overflow")?.querySelector("summary") ?? active)?.focus();
 }));
-$("edit-selection").addEventListener("click", run(async () => {
-    const selection = review.noteSelection();
-    if (!selection || selection.across || !selection.element) throw new Error("Select within one mapped clause, table or figure to edit.");
-    await select(selection.element, selection.quote);
-    (selected.generated ? $("instruction") : $("source")).focus();
-}));
+$("find-toggle").addEventListener("click", () => {
+    const tools = $("reader-tools");
+    tools.hidden = !tools.hidden;
+    $("find-toggle").setAttribute("aria-expanded", String(!tools.hidden));
+    if (!tools.hidden) $("find").focus();
+});
+$("review-changes").addEventListener("click", run(() => showTracked()));
+$("notice-toggle").addEventListener("click", () => {
+    $("notice-toggle").setAttribute("aria-expanded", String($("notice").classList.toggle("expanded")));
+});
 document.querySelectorAll("[data-instruction]").forEach(node => {
     node.title = `Use this prompt: ${node.dataset.instruction}`;
     node.addEventListener("click", () => { $("instruction").value = node.dataset.instruction; });
@@ -554,6 +569,9 @@ $("spec").addEventListener("change", run(async () => {
     if (inlineEdit) { $("spec").value = currentSpec; throw new Error("Save or cancel the inline edit before switching specifications."); }
     if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }
     exitBaseDiff();
+    previewView.value = "current";
+    tracked.close();
+    tracked.show(false);
     tracked.clear();
     if (renderedSpec) readerPositions.set(renderedSpec, captureReader());
     currentSpec = $("spec").value; preview = null; selected = null;

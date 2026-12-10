@@ -14,6 +14,8 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
     let changes = [], overlay = new Map(), marks = new Map(), current, visible = false, menuChange, busy = false;
     const callouts = new Set();
     let signature = "", fingerprint;
+    const dialog = $("tracked-dialog"), drafts = new Map();
+    let panelSignature, problem = "";
 
     function clearMarks() {
         for (const [node, { wrapper, text }] of overlay) {
@@ -125,9 +127,19 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
 
     function choose(id, scroll = false) {
         current = id;
+        problem = "";
         hideMenu();
         render();
         if (scroll) marks.get(id)?.scrollIntoView({ block: "center" });
+    }
+
+    function open(id, scroll = false) {
+        if (id && !changes.some(change => change.id === id)) {
+            notice("This proposal is no longer pending.", true);
+            return;
+        }
+        if (!dialog.open) dialog.showModal();
+        choose(id ?? current, scroll);
     }
 
     function changeDetails(item) {
@@ -144,42 +156,76 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         const item = changes.find(change => change.id === id);
         if (!item || busy || item.error || (accept && (item.stale || item.wait))) return;
         busy = true;
+        problem = "";
         hideMenu();
         render();
         try {
-            if (accept && (!marks.has(id) || callouts.has(marks.get(id))) && !await confirmAction("Accept this tracked change?",
-                `${item.body}\n\nApply the displayed changes together locally? Nothing is posted or published.`, changeDetails(item))) return;
-            await api("change-decide", { id, batchId: item.batchId, accept });
+            const draft = drafts.get(id);
+            const replacements = accept && draft?.version === item.version ? draft.texts : undefined;
+            await api("change-decide", { id, batchId: item.batchId, accept, replacements, version: item.version });
+            drafts.delete(id);
             if (accept) await rebuild();
             await refresh();
             notice(accept ? "Change accepted locally." : "Change rejected. No source was changed.");
+        } catch (error) {
+            problem = error.message;
         } finally { busy = false; render(); }
     }
 
     function render() {
         const index = changes.findIndex(change => change.id === current);
         const item = changes[index], panel = $("tracked-change");
-        $("tracked-count").textContent = changes.length;
-        $("tracked-count").hidden = !changes.length;
+        $("preview-view").querySelector('[value="tracked"]').textContent = `Tracked changes${changes.length ? ` (${changes.length})` : ""}`;
+        $("review-changes").hidden = !changes.length;
+        $("tracked-close").disabled = busy;
         $("apply-all-changes").disabled = busy || !changes.some(change => !change.error);
-        $("tracked-prev").disabled = index <= 0;
-        $("tracked-next").disabled = index < 0 || index === changes.length - 1;
+        $("tracked-prev").disabled = busy || index <= 0;
+        $("tracked-next").disabled = busy || index < 0 || index === changes.length - 1;
         $("tracked-position").textContent = item ? `${index + 1} of ${changes.length}` : "No pending changes";
         for (const [id, mark] of marks) mark.classList.toggle("tracked-current", id === current);
-        if (!visible) return;
+        if (!dialog.open) return;
+        const key = JSON.stringify([item, problem, busy]);
+        if (key === panelSignature) return;
+        panelSignature = key;
         panel.replaceChildren();
-        if (!item) return;
+        if (problem) {
+            const alert = element("p", problem, "notice error");
+            alert.setAttribute("role", "alert");
+            panel.append(alert);
+        }
+        if (!item) { panel.append(element("p", "No pending proposals.", "hint")); return; }
         panel.append(element("p", item.body, "body"));
         if (item.error) panel.append(element("p", item.error, "hint"));
         if (item.wait) panel.append(element("p", item.wait, "hint"));
         if (item.stale) panel.append(element("p", "Source changed. Reject this suggestion and request a new one.", "hint"));
         else if (!item.error && !marks.has(item.id)) panel.append(element("p", "This change has no location in the current rendered preview. Review the source diff here.", "hint"));
-        panel.append(changeDetails(item));
+        const draft = drafts.get(item.id);
+        const texts = draft?.version === item.version ? draft.texts : item.edits.map(edit => edit.replacement);
+        for (const [index, edit] of item.edits.entries()) {
+            const pair = element("div", undefined, "proposal-columns");
+            const original = element("div");
+            original.append(element("strong", "Current text"), element("pre", edit.original));
+            const proposed = element("label", "Proposed text");
+            const input = element("textarea");
+            input.value = texts[index]; input.rows = 2; input.spellcheck = false;
+            input.readOnly = busy || !!item.stale || !!item.error || edit.file === "rules.md";
+            if (edit.file === "rules.md") input.title = "Rule text is reviewed as part of the structured rule proposal.";
+            input.addEventListener("input", () => {
+                texts[index] = input.value;
+                if (texts.every((value, i) => value === item.edits[i].replacement)) drafts.delete(item.id);
+                else drafts.set(item.id, { version: item.version, texts });
+            });
+            proposed.append(input);
+            pair.append(original, proposed);
+            panel.append(element("h3", edit.file));
+            if (edit.relatedReason) panel.append(element("p", edit.relatedReason, "hint"));
+            panel.append(pair);
+        }
         if (!item.error) {
             const actions = element("div", undefined, "inline");
-            const accept = button("Accept change", () => decide(item.id, true), item.wait ??
+            const accept = button("Apply locally", () => decide(item.id, true), item.wait ??
                 (item.stale ? "This suggestion no longer matches the source." : "Apply this suggestion to the local Markdown."));
-            const reject = button("Reject change", () => decide(item.id, false), "Discard this suggestion without changing the source.");
+            const reject = button("Reject proposal", () => decide(item.id, false), "Discard this suggestion without changing the source.");
             accept.disabled = busy || !!item.stale || !!item.wait; reject.disabled = busy;
             actions.append(accept, reject);
             panel.append(actions);
@@ -188,8 +234,10 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
 
     $("tracked-prev").addEventListener("click", () => choose(changes[changes.findIndex(item => item.id === current) - 1]?.id, true));
     $("tracked-next").addEventListener("click", () => choose(changes[changes.findIndex(item => item.id === current) + 1]?.id, true));
-    $("tracked-accept").addEventListener("click", run(() => decide(menuChange, true)));
-    $("tracked-reject").addEventListener("click", run(() => decide(menuChange, false)));
+    $("tracked-close").addEventListener("click", () => { if (!busy) dialog.close(); });
+    dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener("close", () => { panelSignature = null; });
+    $("tracked-open").addEventListener("click", () => open(menuChange));
     $("apply-all-changes").addEventListener("click", run(async () => {
         const spec = getSpec();
         if (!spec || busy) return;
@@ -205,7 +253,8 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
                 details.append(row);
             }
             const github = plan.changes.some(change => change.thread?.startsWith("github:"));
-            const message = `Apply ${plan.changes.length} proposals locally, individual changes first, then complex ones. Continue past stale or conflicting proposals and leave their comments open. Resolve only comments whose changes were applied.${github ? ` This includes resolving eligible GitHub threads on PR #${plan.pr?.number ?? "?"}.` : ""} No replies are posted and no source is published.`;
+            const custom = plan.changes.some(change => drafts.get(change.id)?.version === change.version);
+            const message = `Apply ${plan.changes.length} proposals locally, individual changes first, then complex ones. Continue past stale or conflicting proposals and leave their comments open. Resolve only comments whose changes were applied.${github ? ` This includes resolving eligible GitHub threads on PR #${plan.pr?.number ?? "?"}.` : ""} No replies are posted and no source is published.${custom ? " Apply all uses the original proposals, not your unapplied edits in the review window." : ""}`;
             if (!await confirmAction("Apply all changes and resolve their comments?", message, details) || spec !== getSpec()) return;
             notice("Applying reviewed changes...");
             const result = await api("changes-apply", { spec, token: plan.token, confirm: true });
@@ -222,6 +271,8 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
     document.addEventListener("keydown", event => { if (event.key === "Escape") hideMenu(); });
 
     return {
+        open,
+        close() { if (dialog.open) dialog.close(); },
         clear: clearMarks,
         repaint() { paint(); render(); },
         update(next, nextFingerprint) {
@@ -231,6 +282,8 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
             fingerprint = nextFingerprint;
             const index = changes.findIndex(item => item.id === current);
             changes = next;
+            // Keep wording edits across navigation and dismissals, but never carry them to a changed proposal.
+            if (next.length) for (const item of next) if (drafts.has(item.id) && drafts.get(item.id).version !== item.version) drafts.delete(item.id);
             if (!changes.some(item => item.id === current)) current = changes[Math.min(Math.max(0, index), changes.length - 1)]?.id;
             hideMenu();
             paint();
@@ -246,7 +299,7 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         mount(doc) {
             doc.addEventListener("click", event => {
                 const mark = event.target.closest("[data-change-id].tracked-mark");
-                if (mark && marks.get(mark.dataset.changeId) === mark) choose(mark.dataset.changeId);
+                if (mark && marks.get(mark.dataset.changeId) === mark) open(mark.dataset.changeId);
             });
             doc.addEventListener("contextmenu", event => {
                 const mark = event.target.closest("[data-change-id].tracked-mark"), id = mark?.dataset.changeId;
@@ -260,13 +313,13 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
                 menu.hidden = false;
                 menu.style.left = `${Math.max(4, Math.min(rect.left + frame.clientLeft + event.clientX, window.innerWidth - menu.offsetWidth - 4))}px`;
                 menu.style.top = `${Math.max(4, Math.min(rect.top + frame.clientTop + event.clientY, window.innerHeight - menu.offsetHeight - 4))}px`;
-                $("tracked-accept").focus({ preventScroll: true });
+                $("tracked-open").focus({ preventScroll: true });
             }, true);
             doc.addEventListener("keydown", event => {
                 if (event.key === "Escape") hideMenu();
                 if (event.key === "Enter" || event.key === " ") {
                     const id = event.target.dataset?.changeId;
-                    if (marks.get(id) === event.target) { event.preventDefault(); choose(id); }
+                    if (marks.get(id) === event.target) { event.preventDefault(); open(id); }
                 }
             });
             doc.addEventListener("pointerdown", hideMenu);

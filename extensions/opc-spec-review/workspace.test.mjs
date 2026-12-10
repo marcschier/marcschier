@@ -711,14 +711,21 @@ test("agent suggestions stage without comments, accept independently, and reject
     assert.deepEqual(desk.snapshot(spec).batches, []);
     assert.deepEqual(desk.snapshot(spec).changes.map(item => item.id), [first.id, second.id, conflict.id, rejected.id]);
     const decide = (change, accept) => desk.decideChange({ id: change.id, batchId: change.id, accept });
+    const revised = (change, version, replacement) => desk.decideChange({
+        id: change.id, batchId: change.id, accept: true, version, replacements: [replacement],
+    });
+    const versionOf = change => desk.snapshot(spec).changes.find(item => item.id === change.id).version;
+    await assert.rejects(revised(first, versionOf(second), "condition"), /proposal changed/);
+    await assert.rejects(revised(first, versionOf(first), "requirement"), /must change its original text/);
+    assert.equal(await workspace.source(file), content);
     await decide(rejected, false);
     await assert.rejects(decide(rejected, true), /no longer pending/);
-    await decide(first, true);
+    await revised(first, versionOf(first), "condition");
     await refreshPreview();
     assert.equal(desk.snapshot(spec).changes.find(change => change.id === conflict.id).stale, true);
-    await assert.rejects(decide(conflict, true), /overlaps an applied edit/);
+    await assert.rejects(revised(conflict, versionOf(conflict), "duty"), /overlaps an applied edit/);
     await decide(second, true);
-    assert.equal(await workspace.source(file), content.replace("requirement", "rule").replace("Another line", "Next line"));
+    assert.equal(await workspace.source(file), content.replace("requirement", "condition").replace("Another line", "Next line"));
     await writeFile(path.join(root, file), content + "external");
     await assert.rejects(desk.changeContext(spec), /Build the preview/);
 });
@@ -746,15 +753,18 @@ test("a larger heading edit applies with an explicitly approved tracked guide up
     const [proposal] = desk.snapshot(spec).batches[0].items;
     assert.equal(proposal.edits[1].relatedReason, guideEdit.relatedReason);
     const apply = confirmExpanded => desk.applyBatch({ id, items: [itemId], confirm: true, confirmExpanded });
+    const [change] = desk.snapshot(spec).changes;
+    const applyRevised = () => desk.decideChange({ id: itemId, batchId: id, accept: true, version: change.version,
+        replacements: ["## Scope of application {#sec-scope}", "#scope-of-application"] });
     await assert.rejects(apply(undefined), /Approve one larger change by itself/);
     await writeFile(path.join(root, guide), `${original}External note.\n`);
-    await assert.rejects(apply(itemId), /changed after the larger proposal was staged/);
+    await assert.rejects(applyRevised(), /changed after the larger proposal was staged/);
     assert.equal(await workspace.source(file), content);
     assert.equal(await readFile(path.join(root, guide), "utf8"), `${original}External note.\n`);
     await writeFile(path.join(root, guide), original);
-    await apply(itemId);
-    assert.equal(await workspace.source(file), content.replace(docEdit.before, docEdit.after));
-    assert.equal(await readFile(path.join(root, guide), "utf8"), original.replace(guideEdit.before, guideEdit.after));
+    await applyRevised();
+    assert.equal(await workspace.source(file), content.replace(docEdit.before, "## Scope of application {#sec-scope}"));
+    assert.equal(await readFile(path.join(root, guide), "utf8"), original.replace(guideEdit.before, "#scope-of-application"));
     await workspace.undo();
     assert.equal(await readFile(path.join(root, guide), "utf8"), original);
     await workspace.undo();

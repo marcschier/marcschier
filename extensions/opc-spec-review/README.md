@@ -27,7 +27,7 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
 ## Read, comment, and share feedback
 
 1. **Read the rendered document.** Pick a document in **Specification** and
-   use **More tools** → **Rebuild preview** when the source changes. Use **Find
+   use **Rebuild HTML** when the source changes. Open **More tools** → **Find**, then use **Find
    next** or press Enter in the search box to highlight and center the next
    match. Drag the pane splitter or use its arrow keys to make room for the
    document or comments.
@@ -35,7 +35,7 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
    comment** or press Ctrl+Alt+M. You can also focus a section and press the
    shortcut. Explain what's unclear or what should change. **Save draft** or
    Ctrl+Enter saves locally; Escape returns to the document without saving.
-3. **Follow the discussion.** **In context** shows comments alongside their
+3. **Follow the discussion.** In **Comments → Options**, **In context** shows comments alongside their
    anchors. Use **All threads** to find resolved or unplaced comments.
    Click a comment or choose **Show in document** to jump to its passage.
    If the button is disabled, the current preview has no matching anchor.
@@ -43,12 +43,11 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
    verify pending GitHub actions.
 4. **Share feedback when ready.** Choose **Link existing PR** and confirm the
    target. Linking does not post anything. Stage the drafts you want to share,
-   then use **Post this inline comment** on each eligible draft, check the
-   placement, and confirm. For feedback that cannot go inline, use **Post as
-   PR conversation note** and review the quoted passage before posting.
-   **Submit review** posts eligible comments as a `COMMENT` review only when
-   bulk submission is enabled. Use GitHub itself to approve the PR or request
-   changes; the canvas does neither.
+   then use **Post feedback** in **Pull request**. Choose an eligible draft,
+   check its placement, and confirm. When bulk submission is enabled, you
+   can choose all eligible drafts to post as a `COMMENT` review. For feedback
+   that cannot go inline, use **Post conversation note** and review the quoted
+   passage before posting. The canvas cannot approve a PR or request changes.
 
 ## Address feedback and edit the specification
 
@@ -56,10 +55,10 @@ If your role is to report findings, you can stop after sharing feedback. If you
 are also responsible for making changes, use the canvas to propose, inspect,
 and apply edits:
 
-1. **Address a batch.** Choose **Address selected** or **Address all open** to ask
+1. **Address a batch.** Choose **Address all open** or **Comments → Options → Address selected** to ask
    Copilot once, even before you have a PR or a change commit. Review the draft
-   reply and proposed Markdown change on each comment. Apply edits separately
-   or select compatible edits to apply together. Changes beyond the comment's
+   reply on its comment and click **Review change** to inspect the proposed Markdown.
+   Apply an edit there or use **Apply all changes** for the pending set. Changes beyond the comment's
    context, such as section edits or reordering, remain pending while ordinary
    changes are available. Review and approve each larger proposal separately.
    When a publication edit also needs a companion change, such as fixing an
@@ -95,20 +94,20 @@ leaves the source unchanged. The edit can be undone and is not published.
 Only exact source matches can be edited in place. Generated text and the
 PR-base redline remain read-only.
 
-Use **Edit or ask** on a selection or click the publisher's source pencil to
-open the contextual Markdown editor. Questions and rewrite requests start a
+Right-click a selection for **Edit Markdown** or **Ask Copilot**, or click the
+Publisher's source pencil to open the contextual Markdown editor. Questions and rewrite requests start a
 private comment where you can ask follow-ups or request a change from an answer.
 These conversations are never staged for GitHub. Standalone manual drafts and
 repository operations remain in **Activity**. **Undo last edit** protects
-intervening edits. **More tools** contains preview rebuild, diagnostics, help,
+intervening edits. **More tools** contains search, diagnostics, help,
 and opening another repo or PR in its own session.
 
 ## Review tracked changes
 
-Check **Show PR base diff** in a linked review to compare the current checkout,
+Choose **View → PR base diff** in a linked review to compare the current checkout,
 including uncommitted edits, against the PR's live base commit. In the rendered
-redline, deletions are struck through and additions are underlined. Uncheck it
-to return to the editable preview. This is separate from **Tracked changes**,
+redline, deletions are struck through and additions are underlined. Choose
+**Current document** to leave the redline. This is separate from **Tracked changes**,
 which shows proposed edits. The redline is read-only and does not change
 repository source. It needs a local copy of the base commit and that commit's
 published STS artifact.
@@ -116,23 +115,23 @@ published STS artifact.
 The comment pane remembers its view, filter, and sort order for each
 specification. Choose document order, newest first, or oldest first.
 
-Open **Tracked changes** to review pending edits from comments, rewrite
-requests, or a review agent. Mapped wording changes show deletions struck
-through and additions highlighted in the rendered document. Use **Previous**
-and **Next**, or right-click an inline change, to accept or reject it. When a
-change cannot be shown safely inline (for example a heading, formatted block,
-or linked file), the canvas shows a separate source diff beside its mapped
-location and asks before applying the group. Changes without a mapped location
-remain in the Tracked changes pane.
-Accept writes locally; reject leaves the source untouched. Overlapping or
-stale changes must be proposed again against current content.
+Choose **View → Tracked changes** to show proposals in the rendered document.
+Open **Review changes** from the toolbar, a comment, or a marked passage.
+The review window shows the current and proposed Markdown side by side, or
+stacks them in a narrow canvas. Edit the proposed text and use **Previous**
+or **Next** to review other proposals, including changes with no rendered
+anchor. **Close** leaves the proposal pending and keeps your wording changes
+for this open canvas. **Apply locally** writes the displayed proposal to
+Markdown; **Reject proposal** leaves source untouched. Overlapping or stale
+changes must be proposed again against current content.
 
 **Apply all changes** reviews the pending suggestions for the current
 specification in one confirmation. It applies individual changes before complex
 groups, skips conflicts while continuing with independent changes, and resolves
 only comments whose proposed changes applied. Linked GitHub resolutions are
 included in the confirmation; reply-only comments remain open. No source is
-published and no replies are posted.
+published and no replies are posted. Bulk apply uses the staged proposals;
+to apply wording you edited in the review window, use **Apply locally** there.
 
 An agent can use `change_review_context` to get the current fingerprint and
 authored paths, then `stage_change` with that fingerprint, an explanation, and
@@ -168,13 +167,14 @@ The batch proposes a numbered rule under a topic in the specification
 repository's root `rules.md`. Each rule states the issue, what to change, and
 before and after examples. The batch also reviews the entire current
 specification and proposes any matching changes in its authored Markdown.
-Review the rule and its document changes together on the originating comment.
+Open **Review change** on the originating comment to inspect the proposed rule
+and document changes together. The rule text itself is read-only in this window.
 When rules in the same batch share an identical source edit, the canvas applies
 that edit once. A later rule can still apply its other changes if they do not
 conflict.
-In a linked review, **Apply and reply with rules** saves both locally and sends the saved rule to
-its original thread, with one approval. It does not publish source changes
-or resolve the thread. If the thread isn't on GitHub yet, its reply stays local.
+Apply the rule locally first. In a linked review, open **Review prepared
+replies** on the batch to approve posting the saved rule to its original
+thread. If the thread isn't on GitHub yet, its reply stays local.
 
 To revise a saved rule, add a follow-up and check **Revise** on the same thread,
 or put `!rule` in the follow-up. To refer to a rule by number, write

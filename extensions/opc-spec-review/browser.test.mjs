@@ -96,9 +96,18 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const doc = "document.getElementById('document').contentDocument";
     const win = "document.getElementById('document').contentWindow";
     const loaded = async count => until(() => evaluate(`${doc}?.body?.dataset.render === '${count}' && !document.getElementById('build').disabled`));
+    const command = (selector, label) => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+    const viewMode = mode => evaluate(`(() => {
+        const view = document.getElementById('preview-view');
+        view.value = '${mode}'; view.dispatchEvent(new Event('change'));
+    })()`);
+    const applyLocal = () => command("#tracked-change button", "Apply locally");
+    const closeReview = () => evaluate("document.getElementById('tracked-close').click()");
     await loaded(1);
     assert.equal(await evaluate("document.getElementById('pr-base-diff').disabled"), true, "An unlinked review cannot render a base diff");
     await t.test("Find next and Enter highlight and center the exact match", async () => {
+        await evaluate("document.getElementById('find-toggle').click()");
+        assert.equal(await evaluate("document.activeElement.id"), "find");
         const search = value => evaluate(`(() => {
             const input = document.getElementById('find');
             input.value = ${JSON.stringify(value)};
@@ -183,9 +192,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         })()`);
         assert.equal(tip, "RULE-001 · Name the obligation");
         await click("rule-check-fix");
-        await until(() => evaluate("!document.getElementById('tab-tracked').hidden"));
+        await until(() => evaluate("document.getElementById('tracked-dialog').open"));
         const [proposal] = workspace.review.snapshot(spec).changes;
         assert.equal(proposal.edits[0].replacement, "obligation");
+        await closeReview();
         await evaluate("document.querySelector('[data-tab=rule-check]').click()");
         await click("rule-check-clear");
         await until(() => evaluate(`!${range}`));
@@ -199,6 +209,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         });
         await rm(rules);
         await evaluate("document.querySelector('#tab-rule-check [data-close-drawer]').click()");
+        await viewMode("current");
     });
     const panelSize = () => evaluate("document.getElementById('review-panel').getBoundingClientRect().width");
     const readerSize = () => evaluate("document.querySelector('.reader').getBoundingClientRect().width");
@@ -359,13 +370,13 @@ test("rendered comments, reader position, and question-to-edit flow work through
     for (const name of ["Stage manual draft", "Ask follow-up", "Request change from answer", "stage local drafts", "Publish source edits...", "Open in separate session", "Publisher diagnostics"]) {
         assert(await evaluate(`document.getElementById('tab-help').innerText.toLowerCase().includes(${JSON.stringify(name.toLowerCase())})`), `Missing help for ${name}`);
     }
-    await evaluate("document.querySelector('[data-tab=edit]').click()");
     await evaluate(`${win}.scrollTo(0, 6500)`);
     await sleep(80);
     const before = await evaluate(`${win}.scrollY`);
     assert(before > 6000);
     await toggleTheme();
-    assert.deepEqual(await tool("#build"), [false, true], "Rebuild closes More tools without waiting for the publisher");
+    assert.equal(await evaluate("document.getElementById('build').closest('details')"), null);
+    await evaluate("document.getElementById('build').click()");
     await loaded(2);
     assert.equal(await panelSize(), 590, "Tab switches and rebuilds must retain the chosen split");
     await checkDark();
@@ -376,10 +387,11 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await evaluate(`${doc}.querySelector('#sec_20 a.src').click()`);
     await until(() => evaluate("!document.getElementById('manual').disabled"));
     await evaluate("document.getElementById('source').value = document.getElementById('source').value.replace('explains', 'clarifies'); document.getElementById('manual').click()");
-    await until(() => evaluate("document.getElementById('drafts').textContent.includes('Accept locally')"));
+    await until(() => evaluate("document.getElementById('tracked-dialog').open"));
     assert(Math.abs((await evaluate(`${win}.scrollY`)) - before) <= 2, "Staging reset the reader position");
-    await evaluate("[...document.querySelectorAll('#drafts button')].find(b => b.textContent === 'Accept locally').click()");
+    await applyLocal();
     await loaded(3);
+    await closeReview();
     await sleep(100);
     assert(Math.abs((await evaluate(`${win}.scrollY`)) - before) <= 2, "Accepting the draft reset the reader position");
     assert.match(await workspace.source("source/Demo/spec.md"), /Paragraph 20 clarifies/);
@@ -430,8 +442,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
     assert.equal(await workspace.source("source/Demo/spec.md"), beforeQuestion, "Requesting a change must not write before acceptance");
     await workspace.propose({ requestId: edit.id, replacement: edit.original.replace("clarifies", "states"), explanation: "Clearer wording." });
     await until(() => evaluate(`${thread}?.textContent.includes('Clearer wording.')`));
-    await evaluate(`[...${thread}.querySelectorAll('button')].find(b=>b.textContent==='Accept locally').click()`);
+    await evaluate(`[...${thread}.querySelectorAll('button')].find(b=>b.textContent==='Review change').click()`);
+    await applyLocal();
     await loaded(6);
+    await closeReview();
     assert.match(await workspace.source("source/Demo/spec.md"), /Paragraph 20 states/);
     assert(Math.abs((await evaluate(`${win}.scrollY`)) - retained) <= 2, "Question-driven edit reset reading position");
     assert.equal((await tool("#undo"))[0], false, "Undo closes More tools before confirmation");
@@ -473,9 +487,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.equal(await evaluate("document.querySelectorAll('#comments .batch-item .body').length"), 1);
         assert.equal(await evaluate("document.getElementById('tab-drafts').textContent.includes('Clarified the local example.')"), false);
         assert.equal(await workspace.source("source/Demo/spec.md"), beforeQuestion);
-        await evaluate(`[...${draftThread}.querySelectorAll('button')].find(button => button.textContent === 'Apply this edit locally...').click()`);
-        await confirm();
+        await evaluate(`[...${draftThread}.querySelectorAll('button')].find(button => button.textContent === 'Review change').click()`);
+        await applyLocal();
         await loaded(8);
+        await closeReview();
         assert.equal(await workspace.source("source/Demo/spec.md"), beforeQuestion.replace("Paragraph 3 explains", "Example 3\nMore detail. explains"));
         const otherThread = `document.getElementById('thread-local:${other.id}')`;
         assert.equal(await evaluate(`${otherThread}.querySelector('.thread-jump').disabled`), false);
@@ -521,29 +536,32 @@ test("rendered comments, reader position, and question-to-edit flow work through
             { file, before: "## Section 8", after: "## Scope overview" },
             { file: guide, before: "#section-8", after: "#scope-overview", relatedReason: "Keep the implementer guide link working." },
         ] });
-        const applyLarger = `[...${card(later)}.querySelectorAll('button')].find(button => button.textContent === 'Review larger change...')`;
-        await until(() => evaluate(`${applyLarger}?.disabled`));
-        await evaluate("[...document.querySelectorAll('#batches .batch')][0].querySelector('button').click()");
-        await until(() => evaluate("document.getElementById('confirm-dialog').open"));
-        await evaluate("document.getElementById('confirm-yes').click()");
+        const reviewItem = item => evaluate(`[...${card(item)}.querySelectorAll('button')].find(button => button.textContent === 'Review change').click()`);
+        await until(() => evaluate(`${card(later)}?.textContent.includes('Review change')`));
+        await reviewItem(later);
+        assert.equal(await evaluate("[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Apply locally').disabled"), true);
+        await closeReview();
+        await reviewItem(first);
+        await applyLocal();
         await loaded(9);
-        await until(() => evaluate(`${applyLarger} && !${applyLarger}.disabled`));
+        await closeReview();
         assert.match(await workspace.source(file), /Example 1 explains/);
         assert.match(await workspace.source(file), /## Section 8/);
-        await evaluate(`${applyLarger}.click()`);
-        await until(() => evaluate("document.getElementById('confirm-dialog').open"));
-        assert.equal(await evaluate("document.getElementById('confirm-title').textContent"), "Allow this larger change?");
-        assert.deepEqual(await evaluate("[...document.querySelectorAll('#confirm-details h3')].map(node => node.textContent)"), [file, guide]);
-        const details = await evaluate("document.getElementById('confirm-details').textContent");
-        for (const text of ["- ## Section 8", "+ ## Scope overview", "- #section-8", "+ #scope-overview", "Keep the implementer guide link working."])
+        await reviewItem(later);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('#tracked-change h3')].map(node => node.textContent)"), [file, guide]);
+        const details = await evaluate(`(() => {
+            const panel = document.getElementById('tracked-change');
+            return panel.textContent + [...panel.querySelectorAll('textarea')].map(input => input.value).join('\\n');
+        })()`);
+        for (const text of ["## Section 8", "## Scope overview", "#section-8", "#scope-overview", "Keep the implementer guide link working."])
             assert(details.includes(text));
-        await evaluate("document.getElementById('confirm-cancel').click()");
+        await closeReview();
         assert.match(await workspace.source(file), /## Section 8/);
         assert.equal(await readFile(path.join(root, guide), "utf8"), guideText);
-        await evaluate(`${applyLarger}.click()`);
-        await until(() => evaluate("document.getElementById('confirm-dialog').open"));
-        await evaluate("document.getElementById('confirm-yes').click()");
+        await reviewItem(later);
+        await applyLocal();
         await loaded(10);
+        await closeReview();
         assert.match(await workspace.source(file), /## Scope overview/);
         assert.equal(await readFile(path.join(root, guide), "utf8"), guideText.replace("#section-8", "#scope-overview"));
     });
@@ -576,7 +594,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await evaluate(`${card}.querySelector('.thread-toggle').click()`);
         await threadAction(key, "Reply");
         assert.equal(await collapsed(key), false);
-        assert.equal(await evaluate(`document.activeElement === ${card}.querySelector('textarea[aria-label="Reply to You"]')`), true);
+        assert.deepEqual(await evaluate(`[
+            document.activeElement === ${card}.querySelector('textarea[aria-label="Reply to You"]'),
+            document.activeElement?.tagName, document.activeElement?.getAttribute('aria-label')
+        ]`), [true, "TEXTAREA", "Reply to You"]);
         await threadAction(key, "Resolve");
         await until(() => collapsed(key));
         assert.equal(workspace.state.reviews[spec].drafts.find(item => item.id === draft.id).resolved, true);
@@ -658,7 +679,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
             hold.resolve();
         }
     });
-    await t.test("the PR base checkbox renders a read-only redline and restores the editable preview", async () => {
+    await t.test("the document view selector renders a read-only PR redline and restores the editable preview", async () => {
         const file = "source/Demo/spec.md", content = await workspace.source(file);
         const base = "a".repeat(40), command = workspace.command;
         const calls = [];
@@ -687,7 +708,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         const toggle = "document.getElementById('pr-base-diff')";
         try {
             await until(() => evaluate(`!${toggle}.disabled`));
-            await evaluate(`${toggle}.click()`);
+            await viewMode("base");
             const redline = "document.getElementById('pr-base-document')";
             await until(() => evaluate(`${redline}.contentDocument?.querySelector('ins')?.textContent === 'new'`));
             assert.deepEqual(await evaluate(`['del','ins'].map(tag => ${redline}.contentDocument.querySelector(tag).textContent)`), ["old", "new"]);
@@ -698,7 +719,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
             assert.equal((await fetch(new URL("index.html", url))).status, 400, "Only the redline HTML is exposed from this output");
             assert.equal((await fetch(url.replace(/\/base-diff\/[^/]+\//, "/base-diff/unknown/"))).status, 400);
             assert.match((await fetch(url)).headers.get("content-security-policy"), /script-src 'none'/);
-            await evaluate(`${toggle}.click()`);
+            await viewMode("current");
             assert.equal(await evaluate("document.getElementById('document').hidden"), false);
             assert.equal(await evaluate(`${doc}.body.dataset.render`), "10", "Returning does not rebuild the editable preview");
             assert.equal(await workspace.source(file), content);
@@ -711,20 +732,40 @@ test("rendered comments, reader position, and question-to-edit flow work through
         const first = await stage("Paragraph 11 explains a requirement.", "Paragraph 11 states an obligation.");
         const second = await stage("Paragraph 12 explains a requirement.", "Paragraph 12 clarifies the rule.");
         const block = id => `${doc}.querySelector('[data-change-id="${id}"]')`;
-        await evaluate("document.querySelector('[data-tab=tracked]').click()");
+        await viewMode("tracked");
         await until(() => evaluate(`!!${block(first.id)} && !!${block(second.id)}`));
         assert.deepEqual(await evaluate(`[${block(first.id)}.querySelector('del').textContent, ${block(first.id)}.querySelector('ins').textContent]`),
             ["explains a requirement", "states an obligation"]);
+        await evaluate("document.getElementById('review-changes').click()");
+        const proposed = "document.querySelector('#tracked-change textarea')";
+        const revised = "Paragraph 11 states an obligation more precisely.";
+        const type = text => evaluate(`${proposed}.value = ${JSON.stringify(text)}; ${proposed}.dispatchEvent(new Event('input'))`);
+        const layout = () => evaluate(`(() => {
+            const input = ${proposed}, dialog = document.getElementById('tracked-dialog');
+            const row = input.closest('.proposal-columns'), [current, proposal] = row.children;
+            return { sideBySide: current.offsetTop === proposal.offsetTop, grows: input.clientHeight > 80,
+                fits: input.scrollHeight <= input.clientHeight && input.scrollWidth <= input.clientWidth &&
+                    dialog.scrollWidth <= dialog.clientWidth };
+        })()`);
+        await type("A long proposal with spaces and a long identifier. ".repeat(24) + "Identifier".repeat(60));
+        assert.deepEqual(await layout(), { sideBySide: true, grows: true, fits: true });
+        await rpc("Emulation.setDeviceMetricsOverride", { width: 540, height: 780, deviceScaleFactor: 1, mobile: false });
+        assert.deepEqual(await layout(), { sideBySide: false, grows: true, fits: true });
+        await rpc("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+        await type(revised);
         await evaluate("document.getElementById('tracked-next').click()");
         assert.equal(await evaluate("document.getElementById('tracked-position').textContent"), "2 of 2");
+        await closeReview();
         await evaluate(`${block(second.id)}.querySelector('del').dispatchEvent(new MouseEvent('contextmenu', {bubbles:true,cancelable:true}))`);
         assert.equal(await evaluate("document.getElementById('tracked-menu').hidden"), false);
-        await evaluate("document.getElementById('tracked-reject').click()");
+        await evaluate("document.getElementById('tracked-open').click()");
+        await command("#tracked-change button", "Reject proposal");
         await until(() => evaluate(`!${block(second.id)}`));
         assert.match(await workspace.source(file), /Paragraph 12 explains a requirement/);
-        await evaluate("[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Accept change').click()");
+        await until(() => evaluate(`${proposed}?.value === ${JSON.stringify(revised)}`));
+        await applyLocal();
         await loaded(11);
-        assert.match(await workspace.source(file), /Paragraph 11 states an obligation/);
+        assert((await workspace.source(file)).includes(revised));
         assert.equal(await evaluate(`${doc}.querySelectorAll('.tracked-mark').length`), 0);
 
         const guide = "docs/guide.md", heading = "## Scope overview";
@@ -735,13 +776,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await until(() => evaluate("document.getElementById('tracked-change').textContent.includes('Rename the section')"));
         assert.equal(await evaluate(`${block(grouped.id)}?.classList.contains('tracked-callout')`), true,
             "A grouped change appears as a separate diff next to the mapped clause");
-        const accept = "[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Accept change')";
-        await evaluate(`${accept}.click()`);
-        await until(() => evaluate("document.getElementById('confirm-dialog').open"));
-        assert.deepEqual(await evaluate("[...document.querySelectorAll('#confirm-details h3')].map(node => node.textContent)"), [file, guide]);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('#tracked-change h3')].map(node => node.textContent)"), [file, guide]);
         assert.match(await workspace.source(file), /## Scope overview/);
         assert.match(await readFile(path.join(root, guide), "utf8"), /#scope-overview/);
-        await evaluate("document.getElementById('confirm-yes').click()");
+        await applyLocal();
         await loaded(12);
         assert.match(await workspace.source(file), /## Related scope/);
         assert.match(await readFile(path.join(root, guide), "utf8"), /#related-scope/);
@@ -760,8 +798,9 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.deepEqual(contents, ["explain", "state"]);
         assert.equal(await evaluate(`${doc}.querySelector('[data-change-id="${change.id}"]').nextElementSibling.id`), "sec_14");
         assert.equal(await evaluate(`${doc}.querySelector('#sec_14 strong').textContent`), "requirement");
-        await evaluate("[...document.querySelectorAll('#tracked-change button')].find(button => button.textContent === 'Reject change').click()");
+        await command("#tracked-change button", "Reject proposal");
         await until(() => evaluate(`!${doc}.querySelector('[data-change-id="${change.id}"]')`));
+        await closeReview();
     });
     await t.test("the top apply-all control requires confirmation and leaves unrelated comments open", async () => {
         const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
@@ -895,7 +934,8 @@ test("rendered comments, reader position, and question-to-edit flow work through
         const preferences = () => evaluate("[document.getElementById('thread-filter').value,document.getElementById('thread-sort').value,document.getElementById('list-view').getAttribute('aria-pressed')]");
         assert.deepEqual(await preferences(), ["local", "newest", "true"]);
         await rpc("Page.navigate", { url: server.url });
-        await until(async () => JSON.stringify(await preferences()) === JSON.stringify(["local", "newest", "true"]));
+        await until(() => evaluate(`!!${doc}?.querySelector('#sec_8 p') && document.getElementById('list-view').getAttribute('aria-pressed') === 'true'`));
+        assert.deepEqual(await preferences(), ["local", "newest", "true"]);
         await until(() => evaluate("document.getElementById('comments').textContent.includes('Keep selected preferences')"));
         assert.deepEqual(await order(), expected(true));
     });
