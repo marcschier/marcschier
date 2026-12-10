@@ -1,54 +1,62 @@
 # OPC specification review canvas
 
-Review the actual publisher-rendered specification in Copilot. Select a passage,
-leave a comment in its margin, and address a set of threads in one Copilot run.
-Working drafts, PR comments, approved source edits, and resolved threads have
-separate states.
+Review the Publisher's rendered specification in Copilot as readers will see
+it. Check the wording, tables, figures, and links in context, then leave feedback
+on a selected passage. Saving a draft does not post it to GitHub or edit the
+specification.
 
-## Install
+## Open the review
 
-Install the extension in **User** scope from:
+Follow the [Copilot app installation guide](https://github.com/marcschier/marcschier/tree/main/extensions#install-the-opc-specification-review-canvas),
+then ask Copilot to open `opc-spec-review` in a local project session for the
+specification repository. To start on a specific document, name it in the
+request, for example `WoT-Binding`.
 
-> https://github.com/marcschier/marcschier/tree/main/extensions/opc-spec-review
+A PR is optional for a local review. If you are reviewing a PR, open an isolated
+checkout at its head so the preview shows the right revision. Link the PR to
+see its existing discussion. If you need to post from the canvas, use the PR's
+head branch; see [Placement and GitHub limits](#placement-and-github-limits).
 
-Open an isolated project session for the specification repository and ask
-Copilot to open `opc-spec-review`. To start on a specific document, pass
-`{ "spec": "WoT-Binding" }`.
+The checkout needs Git, the .NET SDK, and the repository's pinned
+`Opc.Ua.SpecificationPublisher` tool. Run `dotnet tool restore` at the repository
+root if the tool is missing. The canvas requires `source/<spec>/manifest.json`
+and a Publisher `.stsmap.json` file using schema 1. It does not substitute a
+generic Markdown preview when the Publisher or map is unavailable. To use
+GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
 
-The host provides the Copilot SDK. The repository needs Git, an authenticated
-GitHub CLI (`gh`), the .NET SDK, and its restored, pinned
-`Opc.Ua.SpecificationPublisher` tool. The canvas requires `source/<spec>/manifest.json`
-and publisher `.stsmap.json` schema 1. It does not substitute a generic Markdown
-renderer when the publisher or map is unavailable.
+## Read, comment, and share feedback
 
-## Review a specification
+1. **Read the rendered document.** Pick a document in **Specification** and
+   use **More tools** → **Rebuild preview** when the source changes. Use **Find
+   next** or press Enter in the search box to highlight and center the next
+   match. Drag the pane splitter or use its arrow keys to make room for the
+   document or comments.
+2. **Draft a comment.** Select a passage, then right-click and choose **New
+   comment** or press Ctrl+Alt+M. You can also focus a section and press the
+   shortcut. Explain what's unclear or what should change. **Save draft** or
+   Ctrl+Enter saves locally; Escape returns to the document without saving.
+3. **Follow the discussion.** **In context** shows comments alongside their
+   anchors. Use **All threads** to find resolved or unplaced comments.
+   Click a comment or choose **Show in document** to jump to its passage.
+   If the button is disabled, the current preview has no matching anchor.
+   Use **Refresh GitHub** on a linked PR to load the latest discussion and
+   verify pending GitHub actions.
+4. **Share feedback when ready.** Choose **Link existing PR** and confirm the
+   target. Linking does not post anything. Stage the drafts you want to share,
+   then use **Post this inline comment** on each eligible draft, check the
+   placement, and confirm. For feedback that cannot go inline, use **Post as
+   PR conversation note** and review the quoted passage before posting.
+   **Submit review** posts eligible comments as a `COMMENT` review only when
+   bulk submission is enabled. Use GitHub itself to approve the PR or request
+   changes; the canvas does neither.
 
-1. **Read and comment.** Right-click selected text in the rendered page and choose
-   **New comment**, or press Ctrl+Alt+M. You can also focus a section or place
-   the caret in it. Ctrl+Enter saves the draft locally; Escape returns to the
-   document. The canvas confirms the save when it reaches disk and refreshes the
-   comment list separately. Switch between **In context** for margin notes and **All threads**
-   to see resolved or unplaced threads. Anchored comments follow document order;
-   unplaced threads and batch controls come after them. Use the chevron to
-   collapse a comment to a one-line summary or expand it again. Click the comment
-   body or choose **Show in document** to jump to its anchor. If the current preview
-   has no matching anchor, the button is disabled. Hover over a button for help.
-   The pane splitter supports both pointer and keyboard resizing. Use **Find next**
-   or press Enter in the search box to highlight and center the next match in the
-   rendered document.
-2. **Link a PR.** After the first draft, the canvas suggests linking an existing
-   open PR or opening a draft PR. You can defer this and address drafts locally
-   first. Linking checks the checkout and PR head; it does not post. Opening a
-   draft PR requires confirmation of the base, topic branch, and commits, including
-   permission to push the selected topic commit if needed. No uncommitted changes
-   are included.
-3. **Stage and share.** Stage comments locally, then preview placement and confirm
-   the GitHub write. With the default settings, use **Post this inline comment**
-   in each eligible staged thread. **Submit review** sends eligible comments as one
-   `COMMENT` review when bulk submission is enabled. GitHub reads and resolution
-   state come from the linked PR; **Refresh GitHub** also reconciles completed
-   writes and any uncertain responses.
-4. **Address a batch.** Choose **Address selected** or **Address all open** to ask
+## Address feedback and edit the specification
+
+If your role is to report findings, you can stop after sharing feedback. If you
+are also responsible for making changes, use the canvas to propose, inspect,
+and apply edits:
+
+1. **Address a batch.** Choose **Address selected** or **Address all open** to ask
    Copilot once, even before you have a PR or a change commit. Review the draft
    reply and proposed Markdown change on each comment. Apply edits separately
    or select compatible edits to apply together. Changes beyond the comment's
@@ -65,7 +73,7 @@ renderer when the publisher or map is unavailable.
    original thread position stays unchanged. Neither asking
    nor applying commits, pushes, or posts anything. Use **Publish source edits**
    separately to authorize committing and pushing accepted edits.
-5. **Reply, then resolve.** For a linked PR batch, review and edit the prepared
+2. **Reply, then resolve.** For a linked PR batch, review and edit the prepared
    replies and approve them together. Replies go to their original GitHub
    threads; replies that have no remote root stay local. A reply claiming a
    fix is held until the accepted source is verified at the linked PR head.
@@ -75,6 +83,10 @@ renderer when the publisher or map is unavailable.
    comment once GitHub confirms the change, without reloading the discussion.
    Unposted drafts resolve only in the canvas. A completed batch never resolves
    a thread.
+
+If no PR exists, you can keep drafting or choose **Open draft PR**. The canvas
+asks you to review the base, topic branch, and included commits and to authorize
+any push. It does not include uncommitted changes.
 
 Use **Edit or ask** on a selection or click the publisher's source pencil to
 open the contextual Markdown editor. Questions and rewrite requests start a
