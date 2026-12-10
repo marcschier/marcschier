@@ -66,6 +66,9 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/undo": result = await workspace.undo(); break;
                     case "api/operation": result = await workspace.agentOperation(input, instanceId); break;
                     case "api/review": result = await workspace.review.ruleSnapshot(input.spec); break;
+                    case "api/rule-check-start": result = await workspace.review.ruleCheck.start(input.spec, instanceId); break;
+                    case "api/rule-check-clear": result = await workspace.review.ruleCheck.clear(input.spec); break;
+                    case "api/rule-check-fix": result = await workspace.review.ruleCheck.fix(input.spec, input.id); break;
                     case "api/review-refresh": result = await workspace.review.refresh(input.spec); break;
                     case "api/review-discover": result = await workspace.review.discover(input.spec); break;
                     case "api/review-link": result = await workspace.review.link(input.spec, input.target); break;
@@ -104,7 +107,7 @@ export async function startServer(workspace, spec, instanceId) {
                     await contained(path.join(workspace.root, "_work", "docs"), relative);
                 res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin");
             } else {
-                check(["", "index.html", "app.js", "review-ui.js", "tracked-ui.js", "style.css"].includes(route), "Not found.");
+                check(["", "index.html", "app.js", "review-ui.js", "tracked-ui.js", "rule-check-ui.js", "style.css"].includes(route), "Not found.");
                 file = path.join(home, route || "index.html");
                 res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'");
             }

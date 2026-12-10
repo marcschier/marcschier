@@ -156,6 +156,49 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await until(() => evaluate("document.getElementById('notice').textContent.includes('not available in the local publication')"));
         assert.equal(await evaluate(`${doc}.body.dataset.render`), "1");
     });
+    await t.test("rule findings are underlined, show the rule title on hover, and clear without applying fixes", async () => {
+        const rules = path.join(root, "rules.md"), file = "source/Demo/spec.md", spec = "Demo";
+        await writeFile(rules, "### RULE-001: Name the obligation\n\nUse the defined name.\n");
+        const ruleCheck = workspace.review.ruleCheck;
+        const click = id => evaluate(`document.getElementById('${id}').click()`);
+        await evaluate("document.querySelector('[data-tab=rule-check]').click()");
+        await click("rule-check-start");
+        await until(() => ruleCheck.runs.has(spec));
+        const { id } = ruleCheck.runs.get(spec);
+        await ruleCheck.report({ id, coverage: [{ file, first: 3, last: 3 }], findings: [
+            { file, first: 3, last: 3, rule: "RULE-001", original: "requirement", replacement: "obligation",
+                impact: "Name the obligation.", verification: "Checked the owning clause; the trigger and failure result are unchanged." },
+        ] });
+        const range = `${win}.CSS.highlights.get('rule-violations')`;
+        await until(() => evaluate(`${range}?.size === 1`));
+        assert.equal(await evaluate(`${range}.values().next().value.toString()`), "requirement");
+        const tip = await evaluate(`(() => {
+            const range = ${range}.values().next().value;
+            const { left, top, width, height } = range.getBoundingClientRect();
+            range.startContainer.parentElement.dispatchEvent(new PointerEvent('pointermove',
+                { bubbles: true, pointerType: 'mouse', clientX: left + width / 2, clientY: top + height / 2 }));
+            const tooltip = document.getElementById('rule-violation-tooltip');
+            return tooltip.hidden ? null : tooltip.textContent;
+        })()`);
+        assert.equal(tip, "RULE-001 · Name the obligation");
+        await click("rule-check-fix");
+        await until(() => evaluate("!document.getElementById('tab-tracked').hidden"));
+        const [proposal] = workspace.review.snapshot(spec).changes;
+        assert.equal(proposal.edits[0].replacement, "obligation");
+        await evaluate("document.querySelector('[data-tab=rule-check]').click()");
+        await click("rule-check-clear");
+        await until(() => evaluate(`!${range}`));
+        assert.equal(await evaluate("document.getElementById('rule-violation-tooltip').hidden"), true);
+        assert.equal(await workspace.source(file), source);
+        await workspace.review.decideChange({ id: proposal.id, batchId: proposal.batchId, accept: false });
+        await workspace.exclusive(async () => {
+            const batches = workspace.state.reviews[spec].batches;
+            batches.splice(batches.findIndex(batch => batch.id === proposal.batchId), 1);
+            await workspace.save();
+        });
+        await rm(rules);
+        await evaluate("document.querySelector('#tab-rule-check [data-close-drawer]').click()");
+    });
     const panelSize = () => evaluate("document.getElementById('review-panel').getBoundingClientRect().width");
     const readerSize = () => evaluate("document.querySelector('.reader').getBoundingClientRect().width");
     const dragDivider = async delta => {
@@ -261,9 +304,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
     assert.equal(await evaluate(`${win}.CSS.highlights.get('review-selection').size`), 1);
     assert.equal(workspace.state.reviews.Demo.drafts[0].anchor.quote, "Paragraph 0");
     await evaluate("document.getElementById('keep-drafting').click()");
-    const clickPoint = await evaluate(`(() => {
+    const clickPoint = () => evaluate(`(async () => {
         const doc = ${doc}, range = doc.createRange(), paragraph = doc.querySelector('#sec_8 p');
         paragraph.scrollIntoView({block:'center', behavior:'instant'});
+        await new Promise(resolve => ${win}.requestAnimationFrame(() => ${win}.requestAnimationFrame(resolve)));
         range.selectNodeContents(paragraph);
         const selection = ${win}.getSelection(); selection.removeAllRanges(); selection.addRange(range);
         doc.dispatchEvent(new Event('selectionchange'));
@@ -271,17 +315,14 @@ test("rendered comments, reader position, and question-to-edit flow work through
         return {x:outer.left + frame.clientLeft + rect.left + rect.width / 2, y:outer.top + frame.clientTop + rect.top + rect.height / 2};
     })()`);
     const rightClick = async () => {
-        await rpc("Input.dispatchMouseEvent", { type: "mousePressed", button: "right", buttons: 2, clickCount: 1, ...clickPoint });
-        await rpc("Input.dispatchMouseEvent", { type: "mouseReleased", button: "right", buttons: 0, clickCount: 1, ...clickPoint });
+        const point = await clickPoint();
+        await rpc("Input.dispatchMouseEvent", { type: "mousePressed", button: "right", buttons: 2, clickCount: 1, ...point });
+        await rpc("Input.dispatchMouseEvent", { type: "mouseReleased", button: "right", buttons: 0, clickCount: 1, ...point });
     };
     await rightClick();
     await until(() => evaluate("document.activeElement.id === 'context-comment'"));
     await rpc("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
     assert.equal(await evaluate("document.getElementById('selection-menu').hidden"), true);
-    await evaluate(`(() => {
-        const doc = ${doc}, range = doc.createRange(); range.selectNodeContents(doc.querySelector('#sec_8 p'));
-        const selection = ${win}.getSelection(); selection.removeAllRanges(); selection.addRange(range);
-    })()`);
     await rightClick();
     await until(() => evaluate("!document.getElementById('selection-menu').hidden"));
     await evaluate(`${win}.getSelection().removeAllRanges(); document.getElementById('context-comment').click()`);

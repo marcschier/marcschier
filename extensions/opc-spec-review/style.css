@@ -107,6 +107,15 @@ blockquote { border-left: 3px solid var(--true-color-blue, #0969da); margin: 12p
 .card summary { cursor: pointer; font-weight: 600; }
 .card pre, #diagnostics { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, Consolas, monospace); font-size: 12px; max-height: 360px; overflow: auto; }
 .card .body { white-space: pre-wrap; } .card .meta { color: var(--text-color-muted, #59636e); font-size: 11px; }
+.rule-finding.current { border-inline-start: 3px solid var(--true-color-blue); }
+.rule-finding blockquote { font-size: 13px; }
+.rule-check-notes { white-space: pre-wrap; }
+#rule-violation-tooltip {
+    position: fixed; z-index: 5; max-width: min(320px, calc(100vw - 16px)); padding: 5px 9px;
+    border: 1px solid var(--border-color-default); border-radius: 6px;
+    background: var(--background-color-default); color: var(--text-color-default);
+    box-shadow: 0 2px 8px #0003; font-size: 12px; pointer-events: none; white-space: pre-line; overflow-wrap: anywhere;
+}
 .diff { display: grid; gap: 6px; } .diff pre { margin: 0; padding: 8px; border-radius: 4px; }
 .before { background: var(--true-color-red-muted, #ffebe9); color: var(--text-color-default, #1f2328); }
 .after { background: var(--true-color-blue-muted, #ddf4ff); color: var(--text-color-default, #1f2328); }

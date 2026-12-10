@@ -1,5 +1,6 @@
 import { reviewUI } from "./review-ui.js";
 import { trackedUI } from "./tracked-ui.js";
+import { ruleCheckUI } from "./rule-check-ui.js";
 
 const $ = id => document.getElementById(id);
 const token = location.pathname.split("/")[1];
@@ -120,6 +121,7 @@ function restoreReader(position) {
 function notice(message, error = false) { $("notice").textContent = message; $("notice").classList.toggle("error", error); }
 function tab(name) {
     tracked.show(name === "tracked");
+    ruleCheck.repaint();
     document.querySelectorAll(".tab").forEach(item => { item.hidden = item.id !== `tab-${name}`; });
     document.querySelectorAll("[data-tab]").forEach(item => item.setAttribute("aria-expanded", String(item.dataset.tab === name)));
     if (name) $(`tab-${name}`)?.scrollIntoView({ block: "nearest" });
@@ -167,6 +169,7 @@ async function refresh() {
     $("draft-count").textContent = state.requests.filter(item => pending.has(item.status)).length || "";
     if (preview && !state.previews.includes(currentSpec)) {
         preview = null;
+        ruleCheck.repaint();
         tracked.update([]);
         $("preview-status").textContent = "Stale - rebuild before editing";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
@@ -270,6 +273,8 @@ frame.addEventListener("load", run(async () => {
     tracked.clear();
     restoreReader(restorePosition);
     tracked.mount(doc);
+    ruleCheck.mount(doc);
+    ruleCheck.repaint();
     restorePosition = null;
 }));
 $("example-close").addEventListener("click", () => $("example-dialog").close());
@@ -368,12 +373,15 @@ async function renderDrafts() {
         input?.setSelectionRange(...caret);
     }
 }
+const ruleCheck = ruleCheckUI({ $, api, run, element, button, frame, getSpec: () => currentSpec,
+    getPreview: () => preview === renderedPreview ? preview : null, refresh: () => review.update(true), tab });
 const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, confirmAction, rebuild: build,
     refresh: () => review.update(true), getSpec: () => currentSpec,
     ready: fingerprint => !!preview && renderedPreview === preview && preview.fingerprint === fingerprint });
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
     getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
-    beforeRender: tracked.clear, afterRender: tracked.repaint, onSnapshot: tracked.update });
+    beforeRender: tracked.clear, afterRender: () => { tracked.repaint(); ruleCheck.repaint(); },
+    onSnapshot: (changes, fingerprint, findings) => { tracked.update(changes, fingerprint); ruleCheck.update(findings); } });
 document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
     tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
 }));
@@ -406,6 +414,7 @@ $("spec").addEventListener("change", run(async () => {
     tracked.clear();
     if (renderedSpec) readerPositions.set(renderedSpec, captureReader());
     currentSpec = $("spec").value; preview = null; selected = null;
+    ruleCheck.update(null);
     review.clear();
     tracked.update([]);
     $("paper").hidden = frame.hidden = true; $("welcome").hidden = false;

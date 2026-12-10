@@ -17,8 +17,9 @@
       <button id="pr-tools" title="Show pull request status and actions." aria-controls="pr-panel" aria-expanded="false">Pull request</button>
       <button data-tab="drafts" title="Review standalone drafts and repository operations." aria-controls="tab-drafts" aria-expanded="false">Activity <span id="draft-count"></span></button>
       <button id="apply-all-changes" title="Review and confirm applying pending changes and resolving their comments." disabled>Apply all changes...</button>
-      <details class="overflow"><summary title="Show rebuild, undo, diagnostics, and help commands.">More tools</summary>
+      <details class="overflow"><summary title="Show rebuild, undo, rule check, diagnostics, and help commands.">More tools</summary>
         <div class="toolbar"><button id="build" title="Render the selected specification from the current local source.">Rebuild preview</button><button id="undo" title="Review and confirm undoing the last accepted canvas edit.">Undo last edit</button>
+          <button data-tab="rule-check" title="Validate the specification against numbered editorial rules." aria-controls="tab-rule-check" aria-expanded="false">Rule check <span id="rule-check-count" class="badge" hidden></span></button>
           <button data-tab="tools" title="Show Publisher output and open another repository or PR." aria-controls="tab-tools" aria-expanded="false">Diagnostics &amp; repository</button>
           <button data-tab="help" title="Open the canvas workflow guide." aria-controls="tab-help" aria-expanded="false">Help</button></div>
       </details>
@@ -43,6 +44,16 @@
     </section>
     <div id="panel-divider" role="separator" tabindex="0" aria-label="Resize comments pane" aria-orientation="vertical" aria-controls="review-panel" aria-valuemin="320" aria-valuemax="390" aria-valuenow="390" title="Drag or use Left and Right arrow keys"></div>
     <aside id="review-panel" aria-label="Review and comments">
+      <section id="tab-rule-check" class="tab drawer" hidden>
+        <div class="inline"><h2>Rule check</h2><button data-close-drawer title="Close rule findings without clearing the underlines.">Close</button></div>
+        <div class="inline">
+          <button id="rule-check-start" title="Ask Copilot to review the current worktree against every numbered rule.">Validate rules</button>
+          <button id="rule-check-fix" title="Prepare editorial fixes in Tracked changes for your approval." disabled>Prepare fixes</button>
+          <button id="rule-check-clear" title="Clear the findings and underlines without changing files or staged fixes." disabled>Clear</button>
+        </div>
+        <p id="rule-check-status" class="hint" role="status">Check the rendered specification and its source against the repository’s numbered rules.</p>
+        <div id="rule-findings"></div>
+      </section>
       <section id="pr-panel" class="pane-section" hidden>
         <div class="inline"><h2>Pull request</h2><button id="close-pr" title="Close the pull request pane.">Close</button></div>
         <p id="pr-info" class="hint">Address local drafts without a PR, or link an open PR to share a review.</p>
@@ -123,6 +134,7 @@
   <div id="tracked-menu" class="inline" role="group" aria-label="Tracked change actions" hidden>
     <button id="tracked-accept" title="Apply this suggestion to the local Markdown.">Accept change</button><button id="tracked-reject" title="Discard this suggestion without changing the source.">Reject change</button>
   </div>
+  <div id="rule-violation-tooltip" role="tooltip" hidden></div>
   <dialog id="confirm-dialog" aria-labelledby="confirm-title"><h2 id="confirm-title">Confirm action</h2><p id="confirm-text"></p><div id="confirm-details" class="proposal-details"></div><div class="inline"><button id="confirm-cancel" title="Close without taking this action.">Cancel</button><button id="confirm-yes" title="Proceed with the action described above." class="primary">Confirm</button></div></dialog>
   <dialog id="example-dialog" aria-labelledby="example-title"><h2 id="example-title"></h2><pre id="example-text"></pre><button id="example-close" title="Close the example and return to the document." autofocus>Close</button></dialog>
 </body>

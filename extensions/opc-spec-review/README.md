@@ -125,6 +125,23 @@ exact, uniquely matching `before` text with its `after` replacement. Stage each
 independent edit separately, and submit dependent edits together in one call.
 The agent stages suggestions only; it cannot approve or publish them through the canvas.
 
+## Check a specification against the rules
+
+Open **More tools** → **Rule check** → **Validate rules** to have Copilot check the current
+worktree, including uncommitted changes, against the numbered rules in
+`rules.md`. It reads the authored specification and conformance Markdown,
+profile and manifest data, and relevant NodeSet XML as text. Results show
+the rule, source range, impact, and any unread ranges. Findings that map to
+rendered text are underlined. Hover over the underline to see the rule number
+and title. Source-only or ambiguous findings stay listed
+without a guessed highlight. The review is advisory, not certification.
+
+**Prepare fixes** stages proposed editorial corrections in **Tracked
+changes**. Each includes a note on the counterpart and expected behavior
+checked before proposing the edit. You choose what to apply; findings that
+would change behavior stay marked **Decision needed**. **Clear** removes
+findings and underlines, not source changes or proposals already staged.
+
 ## Turn a comment thread into a rule
 
 Check **Make this a rule** on an open thread, then address it in a batch. A
@@ -212,5 +229,6 @@ Run `node --test workspace.test.mjs browser.test.mjs` with Node 22 or later. The
 browser regression uses Microsoft Edge on Windows by default; set
 `REVIEW_TEST_BROWSER` to another Chromium executable if needed. Tests use synthetic
 specification data and mock GitHub. `node demo.mjs` starts an interactive synthetic
-preview on loopback; stop it with Ctrl+C. The demo does not connect to GitHub or
+preview on loopback; use `node demo.mjs --rule-check` to try the rule-check
+workflow with mock findings. Stop it with Ctrl+C. The demo does not connect to GitHub or
 Copilot or read the installed extension's state.

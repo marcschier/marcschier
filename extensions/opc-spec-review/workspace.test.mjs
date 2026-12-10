@@ -33,6 +33,46 @@ async function fixture(t, branch = "feature") {
     return { workspace, root, file, content, sends, refreshPreview, input, make };
 }
 
+test("rule checks report exact findings and coverage gaps and prepare only verified editorial fixes", async t => {
+    const { workspace, root, file, refreshPreview, content, sends } = await fixture(t);
+    const spec = "Demo", checks = workspace.review.ruleCheck, rule = "RULE-001", profile = "source/Demo/profile.json";
+    const rulesPath = path.join(root, "rules.md");
+    await writeFile(rulesPath, `### ${rule}: Name each result\n\nUse the defined name.\n`);
+    await writeFile(path.join(root, profile), '{"result":"unspecified"}');
+    const nodeset = "source/Demo/Demo.NodeSet2.xml";
+    await writeFile(path.join(root, nodeset), "<UANodeSet/>");
+    const ctt = "source/Demo/ctt-server.md";
+    await writeFile(path.join(root, ctt), "Conformance expectations");
+    await refreshPreview();
+    await checks.start(spec, "test-panel");
+    const { id } = checks.runs.get(spec);
+    const context = checks.read(id);
+    assert.deepEqual(context.rules.map(rule => rule.id), ["RULE-001"]);
+    assert.deepEqual(context.files.map(entry => entry.file).sort(), [ctt, file, nodeset, profile, "source/Demo/manifest.json"].sort());
+    assert.match(sends[0].prompt, /Pass 2.*every numbered rule/);
+    const editorial = { file, first: 3, last: 3, rule, original: "requirement", replacement: "obligation", impact: "Name the obligation.",
+        verification: "Checked the owning clause. The validation outcome stays the same even when the optional field is omitted." };
+    const decision = { file: profile, first: 1, last: 1, rule, original: "unspecified", impact: "The failure result is unclear.", decision: true };
+    const coverage = [{ file, first: 1, last: 3 }];
+    await assert.rejects(checks.report({ id, coverage, findings: [{ ...editorial, original: "not in the source" }] }), /unique range/);
+    await assert.rejects(checks.report({ id, coverage, findings: [{ ...decision, replacement: "failure", verification: "Tested." }] }), /editable Markdown/);
+    await checks.report({ id, coverage, findings: [editorial, decision] });
+    const snapshot = (await workspace.review.ruleSnapshot(spec)).ruleCheck;
+    assert.equal(snapshot.findings[0].anchor, "sec_1");
+    assert.equal(snapshot.findings[1].anchor, undefined);
+    assert(snapshot.gaps.some(gap => gap.file === file && gap.first === 4 && gap.last === 4));
+    await writeFile(rulesPath, `### ${rule}: Changed rule\n`);
+    await assert.rejects(checks.fix(spec, id), /Editorial rules changed/);
+    await writeFile(rulesPath, `### ${rule}: Name each result\n\nUse the defined name.\n`);
+    assert.deepEqual(await checks.fix(spec, id), { count: 1 });
+    assert.equal(await workspace.source(file), content);
+    assert.match(workspace.review.snapshot(spec).changes[0].body, /Regression check/);
+    await checks.clear(spec);
+    assert.equal((await workspace.review.ruleSnapshot(spec)).ruleCheck, null);
+    assert.equal(workspace.review.snapshot(spec).changes.length, 1);
+    await assert.rejects(checks.report({ id, coverage, findings: [] }), /no longer active/);
+});
+
 test("source ranges preserve CRLF and reject invalid lines", () => {
     assert.deepEqual(sourceRange("one\r\nsecond\nthird", 2, 2), { start: 5, end: 12 });
     assert.throws(() => sourceRange("one", 0, 1), /Invalid/);

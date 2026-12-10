@@ -6,6 +6,7 @@ import { startServer } from "./server.mjs";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-demo-"));
 const spec = "Demo", file = "source/Demo/spec.md";
+const showRuleCheck = process.argv.includes("--rule-check");
 const output = path.join(root, "_work", "docs", spec);
 const sections = [
     ["Scope", "This example defines how a controller reports the state of a device."],
@@ -24,6 +25,12 @@ try {
     await writeFile(path.join(root, "source", spec, "manifest.json"), "{}");
     const markdown = sections.map(([title, body]) => `## ${title}\n\n${body}\n\n`).join("");
     await writeFile(path.join(root, file), markdown);
+    if (showRuleCheck) await writeFile(path.join(root, "rules.md"), [
+        "## Terminology", "", "### RULE-001: Name the status request", "",
+        "Use “status request” for the operation that retrieves the current device state.", "",
+        "### RULE-002: Name the failure result", "",
+        "State which result the controller reports and where it is defined. Do not assume that two failure outcomes are equivalent.", "",
+    ].join("\n"));
     const map = Object.fromEntries(sections.map((_, i) => [`section-${i}`, { file, line: i * 4 + 1, endLine: i * 4 + 3 }]));
     const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
     const render = async () => {
@@ -42,6 +49,21 @@ try {
         return "Rendered synthetic demo.";
     };
     const workspace = new ReviewWorkspace(root, "demo", async ({ prompt }) => {
+        const ruleCheckId = prompt.match(/Use read_rule_check with id ([\w-]+)/)?.[1];
+        if (ruleCheckId && showRuleCheck) {
+            void workspace.review.ruleCheck.report({
+                id: ruleCheckId, coverage: [{ file, first: 1, last: 16 }, { file: "source/Demo/manifest.json", first: 1, last: 1 }],
+                notes: "Synthetic review results. No Copilot request or GitHub write was sent.",
+                findings: [
+                    { file, first: 15, last: 15, rule: "RULE-001", original: "request the state of a device", replacement: "send a status request",
+                        impact: "The example uses a different phrase for the operation defined in State reporting.",
+                        verification: "Checked State reporting: the request still returns the current state. Unavailable devices still report the separately defined failure result." },
+                    { file, first: 11, last: 11, rule: "RULE-002", original: "an unavailable result", decision: true,
+                        impact: "An implementer cannot tell which result to return. Confirm the result identifier before editing." },
+                ],
+            }).catch(error => process.stderr.write(`${error.message}\n`));
+            return "demo-rule-check";
+        }
         const batchId = prompt.match(/read_batch with batchId ([\w-]+)/)?.[1];
         if (!batchId) throw new Error("The demo only simulates the batch workflow.");
         void (async () => {

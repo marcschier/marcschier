@@ -23,13 +23,13 @@ function anchoredRange(doc, anchor) {
     return plain(range.toString()) === anchor.quote ? range : null;
 }
 
-function rangeFor(node, quote) {
+export function rangeFor(node, quote) {
     if (!node || !quote) return null;
     const doc = node.ownerDocument, walker = doc.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     const positions = [];
     let text = "", skipped;
     for (let part; (part = walker.nextNode());) {
-        if (part.parentElement.closest(".src,nav,script,style")) continue;
+        if (part.parentElement.closest(".src,nav,script,style,.tracked-callout,.tracked-mark ins")) continue;
         for (let i = 0; i < part.length; i++) {
             if (/\s/.test(part.data[i])) { skipped ??= [part, i]; continue; }
             if (skipped && text) { text += " "; positions.push(skipped); }
@@ -751,7 +751,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             setMode(mode);
             preferencesLoaded = true;
         }
-        onSnapshot(next.changes ?? [], next.changeFingerprint);
+        onSnapshot(next.changes ?? [], next.changeFingerprint, next.ruleCheck);
         if (!force && nextSignature === signature) return;
         $("rule-guidance").hidden = !snapshot.guidance && !snapshot.ruleError;
         $("rule-guidance-text").textContent = snapshot.ruleError ?? snapshot.guidance ?? "";

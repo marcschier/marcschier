@@ -30,6 +30,8 @@ body { color-scheme: inherit !important; }
 ::highlight(review-comments) { background: light-dark(#fff0a8, #51421c); color: var(--text); }
 ::highlight(review-selection) { background: light-dark(#c8dffc, #234b72); color: var(--text); }
 ::highlight(review-find) { background: light-dark(#ffcc65, #8a5700); color: light-dark(#17191c, #fff); }
+::highlight(rule-violations) { text-decoration: underline wavy light-dark(#ab3e0b, #ffab70); }
+::highlight(rule-violation-current) { text-decoration: underline wavy light-dark(#ab3e0b, #ffab70); background: light-dark(#ffebd2, #633817); }
 [data-review-current] { outline: 2px solid var(--accent); outline-offset: 3px; }
 .tracked-mark { border-radius: 2px; cursor: pointer; }
 .tracked-mark del { color: light-dark(#82071e, #ffa198) !important; background: light-dark(#ffebe9, #3d2025) !important; text-decoration: line-through; }

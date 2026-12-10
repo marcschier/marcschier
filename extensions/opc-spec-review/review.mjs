@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { applyReplacement, atomic, check, contained, digest, editSpan, sourceRange } from "./workspace.mjs";
 import { GitHubReview, prKey, revision } from "./github-review.mjs";
 import { latestDirective, nextRuleNumber, readRules, rulesFile, ruleText, validateRule, writeRule } from "./rules.mjs";
+import { RuleCheck } from "./rule-check.mjs";
 
 const uuid = () => randomUUID();
 const own = (value, key) => Object.hasOwn(value, key);
@@ -50,6 +51,7 @@ function expandedProposal({ state, target, edits, replacement, requiresExpansion
 export class ReviewDesk {
     constructor(workspace) {
         this.ws = workspace;
+        this.ruleCheck = new RuleCheck(workspace);
         this.github = new GitHubReview(workspace);
         this.remote = new Map();
         this.refreshGeneration = new Map();
@@ -96,9 +98,9 @@ export class ReviewDesk {
             };
             for (const draft of snapshot.drafts) if (!draft.conversation) draft.ruleStatus = summarize(draft);
             for (const thread of snapshot.threads) thread.ruleStatus = summarize(thread, snapshot.drafts.find(item => item.remote?.thread === thread.id));
-            return { ...snapshot, guidance: registry.text };
+            return { ...snapshot, guidance: registry.text, ruleCheck: this.ruleCheck.snapshot(spec, registry.digest) };
         } catch (error) {
-            return { ...snapshot, ruleError: error.message };
+            return { ...snapshot, ruleError: error.message, ruleCheck: this.ruleCheck.snapshot(spec, undefined) };
         }
     }
 
@@ -144,23 +146,34 @@ export class ReviewDesk {
 
     async stageChange(input) {
         return this.ws.exclusive(async () => {
-            const document = await this.ruleDocument(input.spec);
-            check(document.fingerprint === input.fingerprint, "The publication changed. Read the current change review context.");
-            const localHead = await this.localHead();
-            const body = bounded(input.explanation, "Change explanation", 4000);
-            const edits = await this.documentEdits(input.spec, document, input.edits, { allowRelated: true });
-            let previous;
-            for (const edit of edits.toSorted((a, b) => a.file.localeCompare(b.file) || a.start - b.start)) {
-                check(previous?.file !== edit.file || previous.end <= edit.start, "A tracked suggestion cannot contain overlapping edits.");
-                previous = edit;
-            }
-            const job = { id: uuid(), tracked: true, state: "complete", created: new Date().toISOString(), spec: input.spec,
-                revision: null, localHead, document, rulesHash: (await readRules(this.ws.root)).digest,
-                items: [{ id: uuid(), state: "expanded", target: { key: "tracked", body }, body, edits }] };
-            this.record(input.spec).batches.push(job);
-            await this.ws.save();
-            return { id: job.id, status: "proposed" };
+            const [id] = await this.stageSuggestions(input.spec, input.fingerprint, [input]);
+            return { id, status: "proposed" };
         });
+    }
+
+    async stageSuggestions(spec, fingerprint, proposals, expectedRulesHash) {
+        const document = await this.ruleDocument(spec);
+        check(document.fingerprint === fingerprint, "The publication changed. Read the current change review context.");
+        const localHead = await this.localHead(), rulesHash = (await readRules(this.ws.root)).digest;
+        check(expectedRulesHash === undefined || expectedRulesHash === rulesHash, "Editorial rules changed. Validate again before preparing fixes.");
+        const jobs = [], quoted = new Map(), ranges = [];
+        for (const input of proposals) {
+            const body = bounded(input.explanation, "Change explanation", 4000);
+            const edits = await this.documentEdits(spec, document, input.edits, { allowRelated: true, quoted });
+            ranges.push(...edits);
+            jobs.push({ id: uuid(), tracked: true, state: "complete", created: new Date().toISOString(), spec,
+                revision: null, localHead, document, rulesHash,
+                items: [{ id: uuid(), state: "expanded", target: { key: "tracked", body }, body, edits }] });
+        }
+        let previous;
+        for (const edit of ranges.sort((a, b) => a.file.localeCompare(b.file) || a.start - b.start)) {
+            check(previous?.file !== edit.file || previous.end <= edit.start, "Proposed corrections overlap. Review the conflicting findings before editing.");
+            previous = edit;
+        }
+        check(await this.ws.fingerprint(spec) === fingerprint, "The publication changed while preparing suggestions.");
+        this.record(spec).batches.push(...jobs);
+        await this.ws.save();
+        return jobs.map(job => job.id);
     }
 
     async decideChange({ id, batchId, accept }, run, skipped) {
@@ -870,7 +883,7 @@ For other items report edit (one replacement limited to the original range), rep
         });
     }
 
-    async documentEdits(spec, document, input, { allowRelated = false, allowEmpty = false } = {}) {
+    async documentEdits(spec, document, input, { allowRelated = false, allowEmpty = false, quoted = new Map() } = {}) {
         check(Array.isArray(input) && input.length <= 250, "Provide up to 250 exact document edits.");
         check(document && (allowEmpty || input.length), "Build a current preview and provide one or more exact document edits.");
         const hasRelated = allowRelated && input.some(edit => typeof edit?.relatedReason === "string" && !Object.hasOwn(document.files, edit.file));
@@ -881,7 +894,7 @@ For other items report edit (one replacement limited to the original range), rep
             check((await this.ws.preview(spec)).fingerprint === document.fingerprint,
                 "Publication inputs changed after the batch started. Start a new proposal.");
         }
-        const quoted = new Map(), edits = [];
+        const edits = [];
         for (const edit of input) {
             const mapped = edit && typeof edit.file === "string" && Object.hasOwn(document.files, edit.file);
             check(mapped || hasRelated && typeof edit?.file === "string" && typeof edit.relatedReason === "string",
@@ -894,8 +907,10 @@ For other items report edit (one replacement limited to the original range), rep
             if (mapped) check(sourceHash === document.files[edit.file], `${edit.file} changed after the batch started.`);
             const newline = source.includes("\r\n") ? "\r\n" : "\n";
             const before = edit.before.replace(/\r\n|\r|\n/g, newline);
-            const start = source.indexOf(before), end = start + before.length;
-            check(start >= 0 && start === source.lastIndexOf(before), `Document edit in ${edit.file} must match one range. Include enough context to identify it.`);
+            const range = edit.first === undefined ? { start: 0, end: source.length } : sourceRange(source, edit.first, edit.last);
+            const scope = source.slice(range.start, range.end);
+            const offset = scope.indexOf(before), start = range.start + offset, end = start + before.length;
+            check(offset >= 0 && offset === scope.lastIndexOf(before), `Document edit in ${edit.file} must match one range. Include enough context to identify it.`);
             check(before !== edit.after.replace(/\r\n|\r|\n/g, newline), "A document edit must change the source.");
             edits.push({ file: edit.file, start, end, original: before, replacement: edit.after, sourceHash, spec,
                 line: source.slice(0, start).split("\n").length, endLine: source.slice(0, end - 1).split("\n").length,
