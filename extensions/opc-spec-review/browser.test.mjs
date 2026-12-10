@@ -127,7 +127,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.deepEqual(await layout(), { compact: true, prAtRight: true, help: true });
         await rpc("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     });
-    await t.test("Find next and Enter highlight and center the exact match", async () => {
+    await t.test("Find buttons and Enter shortcuts highlight and center matches in both directions", async () => {
         await evaluate("document.getElementById('find-toggle').click()");
         assert.equal(await evaluate("document.activeElement.id"), "find");
         const search = value => evaluate(`(() => {
@@ -141,8 +141,9 @@ test("rendered comments, reader position, and question-to-edit flow work through
             const rect = range.getBoundingClientRect();
             return { text: range.toString(), offset: range.startOffset, distance: Math.abs(rect.top + rect.height / 2 - ${win}.innerHeight / 2) };
         })()`);
+        const previous = () => evaluate("document.getElementById('find-previous').click()");
         const next = () => evaluate("document.getElementById('find-next').click()");
-        const enter = () => evaluate("document.getElementById('find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))");
+        const enter = (shiftKey = false) => evaluate(`document.getElementById('find').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, shiftKey: ${shiftKey} }))`);
 
         await search("PARAGRAPH 13 explains a requirement.");
         await next();
@@ -163,8 +164,17 @@ test("rendered comments, reader position, and question-to-edit flow work through
             assert.equal(await evaluate("document.getElementById('notice').textContent"), "Match 2 of 2");
             await enter();
             assert.equal((await match()).offset, 1, "The search wraps to the first occurrence");
+            assert.equal(await enter(true), false, "Shift+Enter consumes the search key");
+            assert.equal((await match()).offset, 15, "Searching backward wraps to the last occurrence");
+            await previous();
+            const first = await match();
+            assert.equal(first.offset, 1);
+            assert(first.distance <= 2, `The previous occurrence should be centered (off by ${first.distance}px)`);
+            await search("Token [1]");
+            await previous();
+            assert.equal((await match()).offset, 15, "Starting backward starts at the last occurrence");
             await search("text that is not in this specification");
-            await next();
+            await previous();
             assert.equal(await match(), null);
             assert.equal(await evaluate("document.getElementById('notice').textContent"), "No matches.");
         } finally {

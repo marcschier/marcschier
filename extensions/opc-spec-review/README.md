@@ -29,9 +29,10 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
 ## Read, comment, and share feedback
 
 1. **Read the rendered document.** Pick a document in **Specification** and
-   use **Rebuild HTML** when the source changes. Open **More tools** → **Find**, then use **Find
-   next** or press Enter in the search box to highlight and center the next
-   match. Drag the pane splitter or use its arrow keys to make room for the
+   use **Rebuild HTML** when the source changes. Open **More tools** → **Find**.
+   Use **Find next** or Enter to highlight and center the next match, and
+   **Find previous** or Shift+Enter to go back. Both directions wrap around.
+   Drag the pane splitter or use its arrow keys to make room for the
    document or comments.
 2. **Draft a comment.** Select a passage, then right-click and choose **New
    comment** or press Ctrl+Alt+M. You can also focus a section and press the

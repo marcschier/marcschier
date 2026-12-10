@@ -659,7 +659,7 @@ function findMatches(doc, query) {
     collect();
     return matches;
 }
-function findNext() {
+function findMatch(direction) {
     const reader = baseDiffFrame.hidden ? frame : baseDiffFrame;
     const query = findInput.value.trim(), doc = reader.contentDocument, win = reader.contentWindow;
     if (!query || !doc?.body || !preview || renderedPreview !== preview) return;
@@ -674,7 +674,8 @@ function findNext() {
         notice("No matches.");
         return;
     }
-    findIndex = (findIndex + 1) % matches.length;
+    findIndex = findIndex < 0 ? (direction > 0 ? 0 : matches.length - 1) :
+        (findIndex + direction + matches.length) % matches.length;
     const range = matches[findIndex], highlight = new win.Highlight(range);
     highlight.priority = 1;
     highlights.set("review-find", highlight);
@@ -683,11 +684,12 @@ function findNext() {
     const box = range.getBoundingClientRect();
     win.scrollBy({ top: box.top + box.height / 2 - win.innerHeight / 2, behavior: "instant" });
 }
-$("find-next").addEventListener("click", findNext);
+$("find-previous").addEventListener("click", () => findMatch(-1));
+$("find-next").addEventListener("click", () => findMatch(1));
 findInput.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    findNext();
+    findMatch(event.shiftKey ? -1 : 1);
 });
 findInput.addEventListener("input", () => {
     findIndex = -1;
