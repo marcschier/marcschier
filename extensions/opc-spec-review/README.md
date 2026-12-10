@@ -105,7 +105,8 @@ repository operations remain in **Activity**. **Undo last edit** protects
 intervening edits. **More tools** contains search, diagnostics, help,
 and opening another repo or PR in its own session. The **Dark mode** setting
 applies to the canvas and its preview, and carries over to new canvases and
-sessions using the same installation.
+sessions using the same installation. If the setting cannot be saved, it
+still applies to the open canvas.
 
 ## Review tracked changes
 

@@ -178,14 +178,12 @@ async function loadTheme() {
     } finally { darkMode.disabled = false; }
 }
 darkMode.addEventListener("change", run(async () => {
-    const checked = darkMode.checked;
+    const theme = darkMode.checked ? "dark" : "light";
     darkMode.disabled = true;
     applyTheme();
-    try { await api("theme", { theme: checked ? "dark" : "light" }); }
+    try { await api("theme", { theme }); }
     catch (error) {
-        darkMode.checked = !checked;
-        applyTheme();
-        throw new Error(`Could not save appearance: ${error.message}`);
+        throw new Error(`Could not save appearance for future canvases. Your choice is active here. ${error.message}`);
     } finally { darkMode.disabled = false; }
 }));
 function element(tag, text, className) {

@@ -96,7 +96,8 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await rpc("Page.navigate", { url: server.url });
     const doc = "document.getElementById('document').contentDocument";
     const win = "document.getElementById('document').contentWindow";
-    const loaded = async count => until(() => evaluate(`${doc}?.body?.dataset.render === '${count}' && !document.getElementById('build').disabled`));
+    const loaded = async count => until(() => evaluate(`document.getElementById('document')?.contentDocument?.body?.dataset.render === '${count}' &&
+        !document.getElementById('build').disabled`));
     const command = (selector, label) => evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
     const viewMode = mode => evaluate(`(() => {
         const view = document.getElementById('preview-view');
@@ -1025,6 +1026,22 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.equal(await workspace.source(file), before.replace("Paragraph 29", "Revised paragraph"));
         assert.match(await evaluate(`${doc}.querySelector('#sec_30 p').textContent`), /^Revised paragraph explains/);
         assert(Math.abs(await evaluate(`${win}.scrollY`) - scroll) < 80, "The preview stays near the edited paragraph");
+    });
+    await t.test("dark mode remains selected when an older canvas server cannot save it", async () => {
+        await evaluate(`(() => {
+            const fetch = window.fetch;
+            window.fetch = (url, options) => {
+                if (!url.endsWith('/api/theme')) return fetch(url, options);
+                window.fetch = fetch;
+                return Promise.resolve(Response.json({error: 'Unknown API endpoint.'}, {status: 400}));
+            };
+        })()`);
+        await toggleTheme();
+        await checkDark();
+        assert.match(await evaluate("document.getElementById('notice').textContent"), /Could not save appearance.*active here/);
+        assert.equal(await readFile(themeFile, "utf8"), "light", "The failed save does not replace the last saved appearance");
+        await toggleTheme();
+        await checkLight();
     });
     await t.test("appearance is restored on a new canvas server with a different origin", async () => {
         await toggleTheme();
