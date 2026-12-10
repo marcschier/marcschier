@@ -1,12 +1,13 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { check, contained, home } from "./workspace.mjs";
 
 const previewCssPath = path.join(home, "preview-light.css");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".woff2": "font/woff2" };
 const exampleMime = { ".json": "application/json; charset=utf-8", ".jsonld": "application/ld+json; charset=utf-8" };
+const previewPolicy = "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin";
 
 async function publishedExample(workspace, relative) {
     const [spec, folder, ...names] = relative.split("/");
@@ -37,6 +38,8 @@ export async function startServer(workspace, spec, instanceId) {
     const token = randomBytes(32).toString("hex");
     const prefix = `/${token}/`;
     let origin;
+    let comparison, comparing, closed = false;
+    const removeComparison = value => value && rm(value.directory, { recursive: true, force: true });
     const server = createServer(async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("X-Content-Type-Options", "nosniff");
@@ -55,6 +58,20 @@ export async function startServer(workspace, spec, instanceId) {
                     case "api/status": result = await workspace.status(); break;
                     case "api/build": result = await workspace.build(input.spec); break;
                     case "api/preview": result = await workspace.preview(input.spec); break;
+                    case "api/base-diff": {
+                        check(!comparing, "A PR base comparison is already rendering.");
+                        comparing = (async () => {
+                            const next = await workspace.buildBaseDiff(input.spec);
+                            if (closed) { await removeComparison(next); return null; }
+                            const previous = comparison;
+                            comparison = { ...next, key: randomBytes(16).toString("hex") };
+                            await removeComparison(previous);
+                            return { base: next.base, url: `${prefix}base-diff/${comparison.key}/${next.relative.split("/").map(encodeURIComponent).join("/")}` };
+                        })();
+                        try { result = await comparing; }
+                        finally { comparing = null; }
+                        break;
+                    }
                     case "api/selection": result = await workspace.selection(input); break;
                     case "api/edit": result = await workspace.createEdit(input, instanceId); break;
                     case "api/question": result = await workspace.createQuestion(input, instanceId); break;
@@ -98,6 +115,7 @@ export async function startServer(workspace, spec, instanceId) {
             }
             check(req.method === "GET", "Method not allowed.");
             let file, type;
+            const isComparison = route.startsWith("base-diff/");
             if (route.startsWith("render/")) {
                 const relative = route.slice("render/".length);
                 const extension = path.extname(relative).toLowerCase();
@@ -105,14 +123,23 @@ export async function startServer(workspace, spec, instanceId) {
                 check(type, "Unsupported preview resource.");
                 file = exampleMime[extension] ? await publishedExample(workspace, relative) :
                     await contained(path.join(workspace.root, "_work", "docs"), relative);
-                res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin");
+                res.setHeader("Content-Security-Policy", previewPolicy);
+            } else if (isComparison) {
+                const current = comparison;
+                const routePrefix = current && `base-diff/${current.key}/`;
+                check(routePrefix && route.startsWith(routePrefix), "PR base comparison is no longer available.");
+                const relative = route.slice(routePrefix.length), extension = path.extname(relative).toLowerCase();
+                type = mime[extension];
+                check(type && extension !== ".js" && (extension !== ".html" || relative === current.relative), "Unsupported PR base resource.");
+                file = await contained(current.docs, relative);
+                res.setHeader("Content-Security-Policy", previewPolicy);
             } else {
                 check(["", "index.html", "app.js", "review-ui.js", "tracked-ui.js", "rule-check-ui.js", "style.css"].includes(route), "Not found.");
                 file = path.join(home, route || "index.html");
                 res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'");
             }
             res.setHeader("Content-Type", type ?? mime[path.extname(file)]);
-            if (route.startsWith("render/") && path.extname(file).toLowerCase() === ".html") {
+            if ((route.startsWith("render/") || isComparison) && path.extname(file).toLowerCase() === ".html") {
                 const [html, css] = await Promise.all([readFile(file, "utf8"), readFile(previewCssPath, "utf8")]);
                 const style = `<style id="review-preview-light">${css}</style>`;
                 // Apply before first paint, without changing generated files or enabling scripts.
@@ -131,6 +158,11 @@ export async function startServer(workspace, spec, instanceId) {
     origin = `http://127.0.0.1:${server.address().port}`;
     return {
         url: `${origin}${prefix}?spec=${encodeURIComponent(spec)}`,
-        close: () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }),
+        close: async () => {
+            closed = true;
+            await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
+            await removeComparison(comparison);
+            await Promise.allSettled([comparing]);
+        },
     };
 }

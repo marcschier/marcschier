@@ -34,11 +34,13 @@
         <button id="selection-comment" title="Start a local draft comment on the selected passage (Ctrl+Alt+M)." aria-keyshortcuts="Control+Alt+m" disabled>Comment on selection</button>
         <button data-tab="edit" title="Open the Markdown for this selection to edit it or ask a question." aria-controls="tab-edit" aria-expanded="false" id="edit-selection" disabled>Edit or ask</button>
         <button data-tab="tracked" title="Show and review pending edits in the rendered document." aria-controls="tab-tracked" aria-expanded="false">Tracked changes <span id="tracked-count" class="badge" hidden></span></button>
+        <label class="choice" title="Compare this checkout, including uncommitted edits, against the linked pull request base."><input id="pr-base-diff" type="checkbox" aria-controls="pr-base-document" disabled> Show PR base diff</label>
         <span id="preview-status">No local preview</span>
       </div>
       <div id="welcome"><h2>Read the published layout</h2><p>The pinned OPC publisher renders clauses, tables, cross-references, and figures. Select text or focus a section to leave a comment.</p></div>
       <div class="paper" id="paper" hidden>
         <iframe id="document" title="Publisher-rendered specification" sandbox="allow-same-origin" hidden></iframe>
+        <iframe id="pr-base-document" title="Read-only redline against the pull request base" sandbox="allow-same-origin" hidden></iframe>
         <div id="comment-margin" aria-label="Comments in document margin"></div>
       </div>
     </section>

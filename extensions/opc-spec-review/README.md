@@ -98,6 +98,14 @@ and opening another repo or PR in its own session.
 
 ## Review tracked changes
 
+Check **Show PR base diff** in a linked review to compare the current checkout,
+including uncommitted edits, against the PR's live base commit. In the rendered
+redline, deletions are struck through and additions are underlined. Uncheck it
+to return to the editable preview. This is separate from **Tracked changes**,
+which shows proposed edits. The redline is read-only and does not change
+repository source. It needs a local copy of the base commit and that commit's
+published STS artifact.
+
 The comment pane remembers its view, filter, and sort order for each
 specification. Choose document order, newest first, or oldest first.
 

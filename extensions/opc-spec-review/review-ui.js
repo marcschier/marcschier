@@ -751,7 +751,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             setMode(mode);
             preferencesLoaded = true;
         }
-        onSnapshot(next.changes ?? [], next.changeFingerprint, next.ruleCheck);
+        onSnapshot(next.changes ?? [], next.changeFingerprint, next.ruleCheck, next.pr);
         if (!force && nextSignature === signature) return;
         $("rule-guidance").hidden = !snapshot.guidance && !snapshot.ruleError;
         $("rule-guidance-text").textContent = snapshot.ruleError ?? snapshot.guidance ?? "";
@@ -885,6 +885,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     $("address-selected").addEventListener("click", run(() => address(false)));
 
     return {
+        redraw() { render(true); },
         update, loadRemote, noteSelection,
         async showComment(id) {
             tab(null);

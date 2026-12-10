@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile, readdir, realpath, mkdir, rename, unlink, open, lstat } from "node:fs/promises";
+import { readFile, writeFile, readdir, realpath, mkdir, mkdtemp, rename, unlink, open, lstat, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReviewDesk } from "./review.mjs";
@@ -387,6 +387,49 @@ export class ReviewWorkspace {
                 this.lastBuild = { spec: name, success: false, output: error.stderr || error.stdout || error.message, time: new Date().toISOString() };
                 throw new Error(this.lastBuild.output);
             } finally { this.building = false; }
+        });
+    }
+    async buildBaseDiff(name) {
+        return this.exclusive(async () => {
+            const record = this.review.record(name, false);
+            check(record?.pr, "Link a pull request before comparing its base.");
+            const options = { open: false, allowBranchAlias: true };
+            const pr = await this.review.live(record, options);
+            const base = pr.baseHead;
+            check(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base), "GitHub did not return a valid PR base commit.");
+            try {
+                await this.command("git", ["cat-file", "-e", `${base}^{commit}`]);
+            } catch (error) {
+                if (typeof error.code !== "number") throw error;
+                throw new Error("The PR base commit is not in this checkout. Fetch the PR's base branch and try again.");
+            }
+            const fingerprint = await this.fingerprint(name);
+            const work = await contained(this.root, "_work");
+            const directory = await mkdtemp(path.join(work, "review-base-"));
+            try {
+                const artifacts = path.join(directory, "artifacts"), docs = path.join(directory, "docs");
+                await this.command("dotnet", ["Opc.Ua.SpecificationPublisher", "build", "--spec", name, "--out", artifacts]);
+                const files = (await readdir(artifacts)).filter(file => file.endsWith(".xml"));
+                check(files.length === 1, "Expected one Publisher document to compare against the PR base.");
+                try {
+                    await this.command("git", ["cat-file", "-e", `${base}:artifacts/${files[0]}`]);
+                } catch (error) {
+                    if (typeof error.code !== "number") throw error;
+                    throw new Error("The PR base has no committed Publisher artifact for this specification. No redline can be shown for this base.");
+                }
+                await this.command("dotnet", ["Opc.Ua.SpecificationPublisher", "publish", "--spec", name,
+                    "--in", artifacts, "--out", docs, "--diff", "--baseline-tag", base, "--no-source-links"]);
+                const output = await readdir(await contained(docs, name), { withFileTypes: true });
+                check(output.some(entry => entry.name === "diff.html" && entry.isFile()),
+                    "The Publisher did not produce a PR base redline. Check its version and the base artifact.");
+                const latest = await this.review.live(record, options);
+                check(latest.baseHead === base, "The PR base moved while rendering. Refresh and try again.");
+                check(await this.fingerprint(name) === fingerprint, "Sources changed while rendering. Enable the PR base diff again.");
+                return { directory, docs, base, relative: `${name}/diff.html` };
+            } catch (error) {
+                await rm(directory, { recursive: true, force: true });
+                throw error;
+            }
         });
     }
     async preview(name) {

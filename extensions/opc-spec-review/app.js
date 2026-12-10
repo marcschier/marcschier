@@ -9,12 +9,16 @@ let state, preview, selected, draftsSignature = "", currentSpec, busy = false;
 let renderedPreview, renderedSpec, restorePosition;
 const readerPositions = new Map();
 const frame = $("document");
+const baseDiffFrame = $("pr-base-document"), baseDiffToggle = $("pr-base-diff");
+let linkedPR, baseDiffPending = false, baseDiffBase, baseDiffRequest = 0;
 const darkMode = $("dark-mode");
 function applyTheme() {
     const theme = darkMode.checked ? "dark" : "light";
     document.documentElement.dataset.reviewTheme = theme;
-    const root = frame.contentDocument?.documentElement;
-    if (root) root.dataset.reviewTheme = theme;
+    for (const reader of [frame, baseDiffFrame]) {
+        const root = reader.contentDocument?.documentElement;
+        if (root) root.dataset.reviewTheme = theme;
+    }
 }
 darkMode.addEventListener("change", applyTheme);
 applyTheme();
@@ -119,6 +123,22 @@ function restoreReader(position) {
     window.scrollTo({ left: position.outerX, top: position.outerY, behavior: "instant" });
 }
 function notice(message, error = false) { $("notice").textContent = message; $("notice").classList.toggle("error", error); }
+function updateBaseDiffToggle() {
+    baseDiffToggle.disabled = busy || baseDiffPending || !preview || !linkedPR;
+    baseDiffToggle.title = !linkedPR ? "Link a pull request to compare its base." :
+        "Compare this checkout, including uncommitted edits, with the PR base. This preview is read-only.";
+}
+function exitBaseDiff() {
+    ++baseDiffRequest;
+    baseDiffToggle.checked = false;
+    if (baseDiffFrame.hidden) return;
+    baseDiffBase = undefined;
+    baseDiffFrame.hidden = true;
+    baseDiffFrame.removeAttribute("src");
+    frame.hidden = !preview;
+    document.body.classList.remove("viewing-pr-base");
+    review.redraw();
+}
 function tab(name) {
     tracked.show(name === "tracked");
     ruleCheck.repaint();
@@ -169,17 +189,21 @@ async function refresh() {
     $("draft-count").textContent = state.requests.filter(item => pending.has(item.status)).length || "";
     if (preview && !state.previews.includes(currentSpec)) {
         preview = null;
+        exitBaseDiff();
         ruleCheck.repaint();
         tracked.update([]);
         $("preview-status").textContent = "Stale - rebuild before editing";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     }
+    updateBaseDiffToggle();
     const signature = JSON.stringify(state.requests);
     if (signature !== draftsSignature) { draftsSignature = signature; await renderDrafts(); }
 }
 async function build() {
     if (busy) return;
     busy = true; $("build").disabled = true;
+    exitBaseDiff();
+    updateBaseDiffToggle();
     $("spec").disabled = true;
     notice("Rendering with the repository's pinned specification publisher...");
     try {
@@ -278,6 +302,37 @@ frame.addEventListener("load", run(async () => {
     restorePosition = null;
 }));
 $("example-close").addEventListener("click", () => $("example-dialog").close());
+baseDiffFrame.addEventListener("load", () => {
+    applyTheme();
+    baseDiffFrame.contentDocument?.addEventListener("click", event => {
+        const link = event.target.closest("a[href]");
+        if (!link || link.getAttribute("href").startsWith("#")) return;
+        event.preventDefault();
+    });
+});
+baseDiffToggle.addEventListener("change", run(async () => {
+    if (!baseDiffToggle.checked) { exitBaseDiff(); notice("Showing the current specification."); return; }
+    const request = ++baseDiffRequest;
+    baseDiffPending = true;
+    updateBaseDiffToggle();
+    try {
+        notice("Rendering the PR base diff…");
+        const result = await api("base-diff", { spec: currentSpec });
+        if (request !== baseDiffRequest) return;
+        baseDiffBase = result.base;
+        baseDiffFrame.src = result.url;
+        baseDiffFrame.hidden = false;
+        frame.hidden = true;
+        document.body.classList.add("viewing-pr-base");
+        review.redraw();
+        notice(`Read-only PR base diff · ${result.base.slice(0, 12)} → current checkout. Deletions are struck through; additions are underlined.`);
+    } catch (error) {
+        if (request === baseDiffRequest) { exitBaseDiff(); throw error; }
+    } finally {
+        baseDiffPending = false;
+        updateBaseDiffToggle();
+    }
+}));
 async function requestEdit(manual) {
     if (!selected || selected.generated) throw new Error("Select authored Markdown first.");
     const instruction = manual ? "Manual source edit" : $("instruction").value.trim();
@@ -379,9 +434,17 @@ const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, c
     refresh: () => review.update(true), getSpec: () => currentSpec,
     ready: fingerprint => !!preview && renderedPreview === preview && preview.fingerprint === fingerprint });
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
-    getPreview: () => preview, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
+    getPreview: () => baseDiffFrame.hidden ? preview : null, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
     beforeRender: tracked.clear, afterRender: () => { tracked.repaint(); ruleCheck.repaint(); },
-    onSnapshot: (changes, fingerprint, findings) => { tracked.update(changes, fingerprint); ruleCheck.update(findings); } });
+    onSnapshot: (changes, fingerprint, findings, pr) => {
+        if (baseDiffBase && pr?.baseHead !== baseDiffBase && pr?.baseHead !== linkedPR?.baseHead) {
+            exitBaseDiff();
+            notice("The PR base changed. Enable the PR base diff again to see the new comparison.");
+        }
+        linkedPR = pr;
+        updateBaseDiffToggle();
+        tracked.update(changes, fingerprint); ruleCheck.update(findings);
+    } });
 document.querySelectorAll("[data-tab]:not(#edit-selection)").forEach(node => node.addEventListener("click", () => {
     tab($(`tab-${node.dataset.tab}`).hidden ? node.dataset.tab : null);
 }));
@@ -411,9 +474,12 @@ document.querySelectorAll("[data-instruction]").forEach(node => {
 $("build").addEventListener("click", run(async () => { await build(); await review.loadRemote(); }));
 $("spec").addEventListener("change", run(async () => {
     if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }
+    exitBaseDiff();
     tracked.clear();
     if (renderedSpec) readerPositions.set(renderedSpec, captureReader());
     currentSpec = $("spec").value; preview = null; selected = null;
+    linkedPR = null;
+    updateBaseDiffToggle();
     ruleCheck.update(null);
     review.clear();
     tracked.update([]);
@@ -474,7 +540,8 @@ function findMatches(doc, query) {
     return matches;
 }
 function findNext() {
-    const query = findInput.value.trim(), doc = frame.contentDocument, win = frame.contentWindow;
+    const reader = baseDiffFrame.hidden ? frame : baseDiffFrame;
+    const query = findInput.value.trim(), doc = reader.contentDocument, win = reader.contentWindow;
     if (!query || !doc?.body || !preview || renderedPreview !== preview) return;
     if (doc !== findDocument || query !== findQuery) {
         findDocument = doc; findQuery = query; findIndex = -1;
@@ -505,6 +572,7 @@ findInput.addEventListener("keydown", event => {
 findInput.addEventListener("input", () => {
     findIndex = -1;
     frame.contentWindow.CSS.highlights.delete("review-find");
+    baseDiffFrame.contentWindow.CSS.highlights.delete("review-find");
 });
 run(async () => {
     await refresh();

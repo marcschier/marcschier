@@ -97,6 +97,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
     const win = "document.getElementById('document').contentWindow";
     const loaded = async count => until(() => evaluate(`${doc}?.body?.dataset.render === '${count}' && !document.getElementById('build').disabled`));
     await loaded(1);
+    assert.equal(await evaluate("document.getElementById('pr-base-diff').disabled"), true, "An unlinked review cannot render a base diff");
     await t.test("Find next and Enter highlight and center the exact match", async () => {
         const search = value => evaluate(`(() => {
             const input = document.getElementById('find');
@@ -590,7 +591,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
     await t.test("linked thread resolution confirms and mutates GitHub before changing visibility", async () => {
         const spec = "Demo", key = "github:visible", card = `document.getElementById('thread-${key}')`;
         const desk = workspace.review;
-        const pr = { repo: "owner/repo", number: 9, id: "PR9", head: "synthetic-head", baseHead: "base-head", base: "main",
+        const pr = { repo: "owner/repo", number: 9, id: "PR9", head: "synthetic-head", baseHead: "a".repeat(40), base: "main",
             state: "open", url: "https://github.com/owner/repo/pull/9", title: "Test review" };
         const remote = { id: "visible", rootId: 7, body: "A linked review comment.", replies: [], author: "Reviewer",
             resolved: false, canResolve: true, canUnresolve: true };
@@ -656,6 +657,52 @@ test("rendered comments, reader position, and question-to-edit flow work through
             desk.github.discussion = discussion;
             hold.resolve();
         }
+    });
+    await t.test("the PR base checkbox renders a read-only redline and restores the editable preview", async () => {
+        const file = "source/Demo/spec.md", content = await workspace.source(file);
+        const base = "a".repeat(40), command = workspace.command;
+        const calls = [];
+        workspace.command = async (program, args) => {
+            if (program === "git" && args[0] === "cat-file") {
+                calls.push(args.at(-1));
+                return "";
+            }
+            if (program === "dotnet" && args[1] === "build") {
+                assert.equal(await workspace.source(file), content);
+                const output = args[args.indexOf("--out") + 1];
+                await mkdir(output);
+                await writeFile(path.join(output, "OPC-demo.xml"), "<standard/>");
+                return "Built comparison input.";
+            }
+            if (program === "dotnet" && args[1] === "publish") {
+                assert.equal(args[args.indexOf("--baseline-tag") + 1], base);
+                assert(args.includes("--diff") && args.includes("--no-source-links"));
+                const output = path.join(args[args.indexOf("--out") + 1], "Demo");
+                await mkdir(output, { recursive: true });
+                await writeFile(path.join(output, "diff.html"), "<html><head></head><body><p><del>old</del><ins>new</ins></p></body></html>");
+                return "Rendered PR base redline.";
+            }
+            return command(program, args);
+        };
+        const toggle = "document.getElementById('pr-base-diff')";
+        try {
+            await until(() => evaluate(`!${toggle}.disabled`));
+            await evaluate(`${toggle}.click()`);
+            const redline = "document.getElementById('pr-base-document')";
+            await until(() => evaluate(`${redline}.contentDocument?.querySelector('ins')?.textContent === 'new'`));
+            assert.deepEqual(await evaluate(`['del','ins'].map(tag => ${redline}.contentDocument.querySelector(tag).textContent)`), ["old", "new"]);
+            assert.equal(await evaluate("document.getElementById('document').hidden"), true);
+            assert.equal(await evaluate(`${doc}.body.dataset.render`), "10");
+            assert.deepEqual(calls, [`${base}^{commit}`, `${base}:artifacts/OPC-demo.xml`]);
+            const url = await evaluate(`${redline}.src`);
+            assert.equal((await fetch(new URL("index.html", url))).status, 400, "Only the redline HTML is exposed from this output");
+            assert.equal((await fetch(url.replace(/\/base-diff\/[^/]+\//, "/base-diff/unknown/"))).status, 400);
+            assert.match((await fetch(url)).headers.get("content-security-policy"), /script-src 'none'/);
+            await evaluate(`${toggle}.click()`);
+            assert.equal(await evaluate("document.getElementById('document').hidden"), false);
+            assert.equal(await evaluate(`${doc}.body.dataset.render`), "10", "Returning does not rebuild the editable preview");
+            assert.equal(await workspace.source(file), content);
+        } finally { workspace.command = command; }
     });
     await t.test("tracked changes render additions and deletions and accept or reject one suggestion at a time", async () => {
         const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
