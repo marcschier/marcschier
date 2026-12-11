@@ -128,7 +128,8 @@ stacks them in a narrow canvas. Edit the proposed text and use **Previous**
 or **Next** to review other proposals, including changes with no rendered
 anchor. **Close** leaves the proposal pending and keeps your wording changes
 for this open canvas. **Apply locally** writes the displayed proposal to
-Markdown; **Reject proposal** leaves source untouched. Overlapping or stale
+Markdown; **Reject proposal** leaves source untouched. The window closes
+automatically once all its proposals have been reviewed. Overlapping or stale
 changes must be proposed again against current content.
 
 **Apply all changes** reviews the pending suggestions for the current

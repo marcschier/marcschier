@@ -15,7 +15,7 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
     const callouts = new Set();
     let signature = "", fingerprint;
     const dialog = $("tracked-dialog"), drafts = new Map();
-    let panelSignature, problem = "";
+    let panelSignature, problem = "", showedProposals = false;
 
     function clearMarks() {
         for (const [node, { wrapper, text }] of overlay) {
@@ -138,7 +138,10 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
             notice("This proposal is no longer pending.", true);
             return;
         }
-        if (!dialog.open) dialog.showModal();
+        if (!dialog.open) {
+            showedProposals = false;
+            dialog.showModal();
+        }
         choose(id ?? current, scroll);
     }
 
@@ -184,6 +187,13 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         $("tracked-position").textContent = item ? `${index + 1} of ${changes.length}` : "No pending changes";
         for (const [id, mark] of marks) mark.classList.toggle("tracked-current", id === current);
         if (!dialog.open) return;
+        if (item) showedProposals = true;
+        else if (showedProposals && !busy && !changes.length) {
+            dialog.close();
+            if (document.activeElement === document.body) $("preview-view").focus({ preventScroll: true });
+            if (problem) notice(problem, true);
+            return;
+        }
         const key = JSON.stringify([item, problem, busy]);
         if (key === panelSignature) return;
         panelSignature = key;

@@ -224,7 +224,7 @@ async function refresh() {
         preview = null;
         exitBaseDiff();
         ruleCheck.repaint();
-        tracked.update([]);
+        tracked.clear();
         $("preview-status").textContent = "Stale - rebuild before editing";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     }

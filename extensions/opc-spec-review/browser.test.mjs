@@ -104,6 +104,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         view.value = '${mode}'; view.dispatchEvent(new Event('change'));
     })()`);
     const applyLocal = () => command("#tracked-change button", "Apply locally");
+    const reviewOpen = () => evaluate("document.getElementById('tracked-dialog').open");
     const closeReview = async () => {
         await until(() => evaluate("!document.getElementById('tracked-close').disabled"));
         await evaluate("document.getElementById('tracked-close').click()");
@@ -813,8 +814,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await until(() => evaluate(`!${block(second.id)}`));
         assert.match(await workspace.source(file), /Paragraph 12 explains a requirement/);
         await until(() => evaluate(`${proposed}?.value === ${JSON.stringify(revised)}`));
+        assert.equal(await reviewOpen(), true, "The dialog stays open for the remaining proposal");
         await applyLocal();
         await loaded(11);
+        await until(async () => !(await reviewOpen()));
         assert((await workspace.source(file)).includes(revised));
         assert.equal(await evaluate(`${doc}.querySelectorAll('.tracked-mark').length`), 0);
 
@@ -823,7 +826,9 @@ test("rendered comments, reader position, and question-to-edit flow work through
             edits: [{ file, before: heading, after: "## Related scope" }, {
                 file: guide, before: "#scope-overview", after: "#related-scope", relatedReason: "Update the implementer guide link.",
             }] });
-        await until(() => evaluate("document.getElementById('tracked-change').textContent.includes('Rename the section')"));
+        await until(() => evaluate("!document.getElementById('review-changes').hidden"));
+        await evaluate("document.getElementById('review-changes').click()");
+        assert.match(await evaluate("document.getElementById('tracked-change').textContent"), /Rename the section/);
         assert.equal(await evaluate(`${block(grouped.id)}?.classList.contains('tracked-callout')`), true,
             "A grouped change appears as a separate diff next to the mapped clause");
         assert.deepEqual(await evaluate("[...document.querySelectorAll('#tracked-change h3')].map(node => node.textContent)"), [file, guide]);
@@ -831,6 +836,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.match(await readFile(path.join(root, guide), "utf8"), /#scope-overview/);
         await applyLocal();
         await loaded(12);
+        await until(async () => !(await reviewOpen()));
         assert.match(await workspace.source(file), /## Related scope/);
         assert.match(await readFile(path.join(root, guide), "utf8"), /#related-scope/);
     });
@@ -848,9 +854,10 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.deepEqual(contents, ["explain", "state"]);
         assert.equal(await evaluate(`${doc}.querySelector('[data-change-id="${change.id}"]').nextElementSibling.id`), "sec_14");
         assert.equal(await evaluate(`${doc}.querySelector('#sec_14 strong').textContent`), "requirement");
+        await evaluate("document.getElementById('review-changes').click()");
         await command("#tracked-change button", "Reject proposal");
         await until(() => evaluate(`!${doc}.querySelector('[data-change-id="${change.id}"]')`));
-        await closeReview();
+        await until(async () => !(await reviewOpen()));
     });
     await t.test("the top apply-all control requires confirmation and leaves unrelated comments open", async () => {
         const spec = "Demo", file = "source/Demo/spec.md", desk = workspace.review;
