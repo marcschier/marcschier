@@ -15,7 +15,7 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
     const callouts = new Set();
     let signature = "", fingerprint;
     const dialog = $("tracked-dialog"), drafts = new Map();
-    let panelSignature, problem = "", showedProposals = false;
+    let panelSignature, problem = "", showedProposals = false, rebuildSpec;
 
     function clearMarks() {
         for (const [node, { wrapper, text }] of overlay) {
@@ -162,12 +162,13 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         problem = "";
         hideMenu();
         render();
+        const spec = getSpec();
         try {
             const draft = drafts.get(id);
             const replacements = accept && draft?.version === item.version ? draft.texts : undefined;
             await api("change-decide", { id, batchId: item.batchId, accept, replacements, version: item.version });
             drafts.delete(id);
-            if (accept) await rebuild();
+            if (accept) rebuildSpec = spec;
             await refresh();
             notice(accept ? "Change accepted locally." : "Change rejected. No source was changed.");
         } catch (error) {
@@ -208,6 +209,7 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
         if (item.error) panel.append(element("p", item.error, "hint"));
         if (item.wait) panel.append(element("p", item.wait, "hint"));
         if (item.stale) panel.append(element("p", "Source changed. Reject this suggestion and request a new one.", "hint"));
+        else if (rebuildSpec) panel.append(element("p", "The preview will rebuild when you close this window.", "hint"));
         else if (!item.error && !marks.has(item.id)) panel.append(element("p", "This change has no location in the current rendered preview. Review the source diff here.", "hint"));
         const draft = drafts.get(item.id);
         const texts = draft?.version === item.version ? draft.texts : item.edits.map(edit => edit.replacement);
@@ -246,7 +248,13 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
     $("tracked-next").addEventListener("click", () => choose(changes[changes.findIndex(item => item.id === current) + 1]?.id, true));
     $("tracked-close").addEventListener("click", () => { if (!busy) dialog.close(); });
     dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
-    dialog.addEventListener("close", () => { panelSignature = null; });
+    dialog.addEventListener("close", run(async () => {
+        panelSignature = null;
+        if (dialog.open || !rebuildSpec) return;
+        const spec = rebuildSpec;
+        rebuildSpec = undefined;
+        if (spec === getSpec()) await rebuild();
+    }));
     $("tracked-open").addEventListener("click", () => open(menuChange));
     $("apply-all-changes").addEventListener("click", run(async () => {
         const spec = getSpec();
