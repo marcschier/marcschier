@@ -112,6 +112,15 @@ test("rendered comments, reader position, and question-to-edit flow work through
     };
     await loaded(1);
     assert.equal(await evaluate("document.getElementById('pr-base-diff').disabled"), true, "An unlinked review cannot render a base diff");
+    await t.test("automatic mode replaces the one-shot button only while checked", async () => {
+        const toggle = "document.getElementById('auto-address')";
+        assert.equal(await evaluate(`${toggle}.checked`), false);
+        for (const enabled of [true, false]) {
+            await evaluate(`${toggle}.click()`);
+            await until(() => evaluate(`!${toggle}.disabled && document.getElementById("address-all").hidden === ${enabled}`));
+            assert.equal(workspace.review.work.status("Demo").enabled, enabled);
+        }
+    });
     await t.test("the toolbar keeps its menu compact and the PR status at the right", async () => {
         const layout = () => evaluate(`(() => {
             const menu = document.querySelector('header details');
@@ -128,6 +137,25 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await rpc("Emulation.setDeviceMetricsOverride", { width: 540, height: 780, deviceScaleFactor: 1, mobile: false });
         assert.deepEqual(await layout(), { compact: true, prAtRight: true, help: true });
         await rpc("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    });
+    await t.test("Back and Forward restore link departure positions and discard a forward branch", async () => {
+        const follow = id => evaluate(`(() => {
+            const a = ${doc}.createElement("a");
+            a.href = "#${id}"; ${doc}.body.append(a); a.click(); a.remove();
+        })()`);
+        const back = () => evaluate("document.getElementById('reader-back').click()");
+        await evaluate(`${win}.scrollTo(0, 1045)`);
+        await follow("sec_21");
+        assert.equal(await evaluate(`${win}.scrollY`), 21 * 320);
+        await evaluate(`${win}.scrollBy(0, 27)`);
+        await back();
+        assert.equal(await evaluate(`${win}.scrollY`), 1045);
+        await evaluate("document.getElementById('reader-forward').click()");
+        assert.equal(await evaluate(`${win}.scrollY`), 21 * 320 + 27);
+        await back();
+        await follow("sec_4");
+        assert.equal(await evaluate("document.getElementById('reader-forward').disabled"), true);
+        await evaluate(`${win}.scrollTo(0, 0)`);
     });
     await t.test("Find buttons and Enter shortcuts highlight and center matches in both directions", async () => {
         await evaluate("document.getElementById('find-toggle').click()");
@@ -543,7 +571,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.deepEqual(await evaluate(`(() => {
             const button = ${draftThread}.querySelector('.thread-jump');
             return [button.disabled, button.getAttribute('aria-label'), button.parentElement.title];
-        })()`), [true, "Show in document", "This comment has no anchor in the current preview."]);
+        })()`), [false, "Show in document", ""]);
         assert.deepEqual(await evaluate("[...document.querySelectorAll('button')].filter(button => !button.title.trim()).map(button => button.textContent)"), []);
         assert.equal(record.pr, null);
         assert.equal(await evaluate("document.getElementById('batches').textContent.includes('Review prepared replies')"), false);
@@ -733,7 +761,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
             hold.resolve();
         }
     });
-    await t.test("the document view selector renders a read-only PR redline and restores the editable preview", async () => {
+    await t.test("both sides of the PR redline accept comments but not source edits", async () => {
         const file = "source/Demo/spec.md", content = await workspace.source(file);
         const base = "a".repeat(40), command = workspace.command;
         const calls = [];
@@ -754,7 +782,7 @@ test("rendered comments, reader position, and question-to-edit flow work through
                 assert(args.includes("--diff") && args.includes("--no-source-links"));
                 const output = path.join(args[args.indexOf("--out") + 1], "Demo");
                 await mkdir(output, { recursive: true });
-                await writeFile(path.join(output, "diff.html"), "<html><head></head><body><p><del>old</del><ins>new</ins></p></body></html>");
+                await writeFile(path.join(output, "diff.html"), '<html><head></head><body><p><del>old</del><ins>new</ins></p><a href="#target">next</a><div style="height:1500px"></div><p id="target">end</p></body></html>');
                 return "Rendered PR base redline.";
             }
             return command(program, args);
@@ -773,6 +801,29 @@ test("rendered comments, reader position, and question-to-edit flow work through
             assert.equal((await fetch(new URL("index.html", url))).status, 400, "Only the redline HTML is exposed from this output");
             assert.equal((await fetch(url.replace(/\/base-diff\/[^/]+\//, "/base-diff/unknown/"))).status, 400);
             assert.match((await fetch(url)).headers.get("content-security-policy"), /script-src 'none'/);
+            const drafts = workspace.review.record("Demo").drafts;
+            for (const [tag, side] of [["del", "deleted"], ["ins", "added"], ["p", "mixed"]]) {
+                const count = drafts.length;
+                await evaluate(`(() => {
+                    const doc = ${redline}.contentDocument, el = doc.querySelector('${tag}');
+                    const range = doc.createRange(); range.selectNodeContents(el);
+                    const selection = doc.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+                    el.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}));
+                })()`);
+                assert.equal(await evaluate("document.getElementById('context-inline-edit').disabled && document.getElementById('edit-selection').disabled"), true);
+                await evaluate(`document.getElementById('context-comment').click();
+                    document.getElementById('comment-body').value = 'Review ${side}';
+                    document.getElementById('save-comment').click()`);
+                await until(() => drafts.length === count + 1);
+                await until(() => evaluate("document.getElementById('comment-composer').hidden"));
+                assert.deepEqual([drafts.at(-1).anchor.base, drafts.at(-1).anchor.side], [base, side]);
+                if (side !== "added") assert.equal(drafts.at(-1).anchor.start, undefined);
+            }
+            await until(() => evaluate("document.querySelectorAll('#comment-margin button').length === 3"));
+            await evaluate(`${redline}.contentDocument.querySelector("a").click()`);
+            assert(await evaluate(`${redline}.contentWindow.scrollY > 0`));
+            await evaluate("document.getElementById('reader-back').click()");
+            assert.equal(await evaluate(`${redline}.contentWindow.scrollY`), 0);
             await viewMode("current");
             assert.equal(await evaluate("document.getElementById('document').hidden"), false);
             assert.equal(await evaluate(`${doc}.body.dataset.render`), "10", "Returning does not rebuild the editable preview");
@@ -1042,6 +1093,29 @@ test("rendered comments, reader position, and question-to-edit flow work through
         assert.equal(await workspace.source(file), before.replace("Paragraph 29", "Revised paragraph"));
         assert.match(await evaluate(`${doc}.querySelector('#sec_30 p').textContent`), /^Revised paragraph explains/);
         assert(Math.abs(await evaluate(`${win}.scrollY`) - scroll) < 80, "The preview stays near the edited paragraph");
+    });
+    await t.test("a source change preserves the displayed selection and accepts a new comment without rebuilding", async () => {
+        const file = "source/Demo/spec.md", before = await workspace.source(file);
+        const count = renders;
+        await evaluate(`(() => {
+            const node = ${doc}.querySelector('#sec_32 p').firstChild;
+            const s = ${win}.getSelection(); s.removeAllRanges();
+            const r = ${doc}.createRange(); r.setStart(node, 0); r.setEnd(node, 12); s.addRange(r);
+        })()`);
+        const quote = await evaluate(`${win}.getSelection().toString()`);
+        await writeFile(path.join(root, file), before.replace("Revised paragraph", "Earlier paragraph"));
+        await until(() => evaluate("!document.getElementById('source-changed').hidden"));
+        assert.equal(await evaluate(`${win}.getSelection().toString()`), quote);
+        await evaluate(`(() => {
+            ${doc}.dispatchEvent(new KeyboardEvent('keydown', {key:'m',ctrlKey:true,altKey:true,bubbles:true}));
+            document.getElementById('comment-body').value = 'From an older render';
+            document.getElementById('save-comment').click();
+        })()`);
+        await until(() => workspace.review.record("Demo").drafts.at(-1).body === "From an older render");
+        await until(() => evaluate("document.getElementById('comment-composer').hidden"));
+        assert.equal(workspace.review.record("Demo").drafts.at(-1).anchor.quote, quote);
+        assert.equal(renders, count);
+        await writeFile(path.join(root, file), before);
     });
     await t.test("dark mode remains selected when an older canvas server cannot save it", async () => {
         await evaluate(`(() => {

@@ -39,6 +39,22 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
     const prefix = `/${token}/`;
     let origin;
     let comparison, comparing, closed = false;
+    const pages = new Map();
+    const displayCache = new Map();
+    function remember(page, composing) {
+        for (const [key, previous] of pages) {
+            if (key !== composing && (!!previous.base === !!page.base || previous.name !== page.name)) pages.delete(key);
+        }
+        const key = randomBytes(16).toString("hex");
+        pages.set(key, page);
+        return key;
+    }
+    function displayed(input) {
+        if (!input.page) return;
+        const page = pages.get(input.page);
+        check(page && page.name === input.spec && page.fingerprint === input.fingerprint, "The selected page is no longer available. Select the passage again.");
+        return page;
+    }
     const removeComparison = value => value && rm(value.directory, { recursive: true, force: true });
     const server = createServer(async (req, res) => {
         res.setHeader("Cache-Control", "no-store");
@@ -55,7 +71,14 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                 const input = await body(req);
                 let result;
                 switch (route) {
-                    case "api/status": result = await workspace.status(); break;
+                    case "api/status": {
+                        result = await workspace.status();
+                        if (input.spec && pages.size) {
+                            workspace.spec(input.spec);
+                            result.fingerprint = workspace.hashInputs(await workspace.fingerprintInputs(input.spec, displayCache));
+                        }
+                        break;
+                    }
                     case "api/theme": {
                         if (Object.hasOwn(input, "theme")) {
                             check(input.theme === "light" || input.theme === "dark", "Expected light or dark appearance.");
@@ -69,7 +92,11 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                         }
                         break;
                     }
-                    case "api/build": result = await workspace.build(input.spec); break;
+                    case "api/build": {
+                        const page = await workspace.build(input.spec);
+                        result = { ...page, page: remember(page, input.composing) };
+                        break;
+                    }
                     case "api/preview": result = await workspace.preview(input.spec); break;
                     case "api/base-diff": {
                         check(!comparing, "A PR base comparison is already rendering.");
@@ -79,7 +106,8 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                             const previous = comparison;
                             comparison = { ...next, key: randomBytes(16).toString("hex") };
                             await removeComparison(previous);
-                            return { base: next.base, url: `${prefix}base-diff/${comparison.key}/${next.relative.split("/").map(encodeURIComponent).join("/")}` };
+                            return { base: next.base, fingerprint: next.fingerprint, page: remember(next, input.composing),
+                                url: `${prefix}base-diff/${comparison.key}/${next.relative.split("/").map(encodeURIComponent).join("/")}` };
                         })();
                         try { result = await comparing; }
                         finally { comparing = null; }
@@ -93,10 +121,17 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                     case "api/decide": check(typeof input.accept === "boolean", "Expected accept flag."); result = await workspace.decide(input.id, input.accept); break;
                     case "api/change-decide": check(typeof input.accept === "boolean", "Expected accept flag."); result = await workspace.review.decideChange(input); break;
                     case "api/changes-plan": result = workspace.review.bulkPlan(input.spec); break;
-                    case "api/changes-apply": result = await workspace.review.applyAllChanges(input); break;
+                    case "api/changes-apply": result = await workspace.review.applyAllChanges(input, instanceId); break;
+                    case "api/auto-address": result = await workspace.review.work.watch(input.spec, instanceId, input.enabled); break;
+                    case "api/followup-cancel": result = await workspace.review.work.cancel(input.spec, input.id); break;
                     case "api/undo": result = await workspace.undo(); break;
                     case "api/operation": result = await workspace.agentOperation(input, instanceId); break;
-                    case "api/review": result = await workspace.review.ruleSnapshot(input.spec); break;
+                    case "api/review": {
+                        const page = pages.get(input.page);
+                        result = await workspace.review.ruleSnapshot(input.spec, page?.name === input.spec ? page : undefined);
+                        result.work.owned = !result.work.owner || result.work.owner === instanceId;
+                        break;
+                    }
                     case "api/rule-check-start": result = await workspace.review.ruleCheck.start(input.spec, instanceId); break;
                     case "api/rule-check-clear": result = await workspace.review.ruleCheck.clear(input.spec); break;
                     case "api/rule-check-fix": result = await workspace.review.ruleCheck.fix(input.spec, input.id); break;
@@ -105,8 +140,8 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                     case "api/review-link": result = await workspace.review.link(input.spec, input.target); break;
                     case "api/review-open": result = await workspace.review.prepareOpening(input.base); break;
                     case "api/review-viewer": result = await workspace.review.github.viewer(); break;
-                    case "api/thread-create": result = await workspace.review.saveDraft(input); break;
-                    case "api/thread-update": result = await workspace.review.updateDraft(input); break;
+                    case "api/thread-create": result = await workspace.review.saveDraft(input, displayed(input)); break;
+                    case "api/thread-update": result = await workspace.review.updateDraft(input, displayed(input)); break;
                     case "api/comment-preferences": result = await workspace.review.commentPreferences(input); break;
                     case "api/thread-rule": result = await workspace.review.markRule(input); break;
                     case "api/thread-reply": result = await workspace.review.reply(input); break;
@@ -154,7 +189,9 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
             }
             res.setHeader("Content-Type", type ?? mime[path.extname(file)]);
             if ((route.startsWith("render/") || isComparison) && path.extname(file).toLowerCase() === ".html") {
-                const [html, css] = await Promise.all([readFile(file, "utf8"), readFile(previewCssPath, "utf8")]);
+                const page = pages.get(url.searchParams.get("page"));
+                const cached = page && route === `render/${page.name}/index.html` && page.html;
+                const [html, css] = await Promise.all([cached || readFile(file, "utf8"), readFile(previewCssPath, "utf8")]);
                 const style = `<style id="review-preview-light">${css}</style>`;
                 // Apply before first paint, without changing generated files or enabling scripts.
                 res.end(/<\/head\s*>/i.test(html) ? html.replace(/<\/head\s*>/i, `${style}</head>`) : style + html);
@@ -174,6 +211,7 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
         url: `${origin}${prefix}?spec=${encodeURIComponent(spec)}`,
         close: async () => {
             closed = true;
+            await workspace.review.work.close(instanceId);
             await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
             await removeComparison(comparison);
             await Promise.allSettled([comparing]);

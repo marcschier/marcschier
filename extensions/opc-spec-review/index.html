@@ -11,7 +11,10 @@
   <header>
     <div class="toolbar" aria-label="Review commands">
       <select id="spec" aria-label="Specification" title="Choose which specification to render and review."></select>
+      <button id="reader-back" title="Back to the previous reading position" aria-label="Back" disabled>&larr;</button>
+      <button id="reader-forward" title="Forward to the next reading position" aria-label="Forward" disabled>&rarr;</button>
       <button id="address-all" title="Ask Copilot to propose edits or replies for all eligible open comments." disabled>Address all open</button>
+      <label class="choice" title="Watch local comments and apply verified changes automatically, including rules, structural changes and related files. No GitHub actions."><input id="auto-address" type="checkbox" title="Apply verified local fixes and resolve comments automatically"> Auto-address local</label>
       <button id="apply-all-changes" title="Review and confirm applying pending changes and resolving their comments." disabled>Apply all changes...</button>
       <button id="build" title="Render the selected specification from the current local source.">Rebuild HTML</button>
       <label>View <select id="preview-view" aria-label="Document view" title="Current document shows the local text. Tracked changes marks pending proposals. PR base diff compares local text with the linked PR base."><option value="current">Current document</option><option value="tracked">Tracked changes</option><option id="pr-base-diff" value="base" disabled>PR base diff</option></select></label>
@@ -30,7 +33,7 @@
     </div>
     <button id="pr-tools" title="Open the pull request dialog to link a PR or share a review." aria-controls="pr-panel" aria-haspopup="dialog">No PR linked</button>
   </header>
-  <div class="notice-bar"><div class="notice" id="notice" role="status">Build a preview to start reviewing.</div><button id="notice-toggle" title="Expand the full status message." aria-expanded="false" aria-controls="notice" hidden>Details</button></div>
+  <div class="notice-bar"><strong id="source-changed" hidden>Source changed. You can still comment. Rebuild to edit.</strong><div class="notice" id="notice" role="status">Build a preview to start reviewing.</div><button id="notice-toggle" title="Expand the full status message." aria-expanded="false" aria-controls="notice" hidden>Details</button></div>
   <main>
     <section class="reader" aria-label="Published specification">
       <div class="reader-tools" id="reader-tools" hidden>
@@ -42,12 +45,13 @@
       <div id="welcome"><h2>Read the published layout</h2><p>The pinned OPC publisher renders clauses, tables, cross-references, and figures. Select text or focus a section to leave a comment.</p></div>
       <div class="paper" id="paper" hidden>
         <iframe id="document" title="Publisher-rendered specification" sandbox="allow-same-origin" hidden></iframe>
-        <iframe id="pr-base-document" title="Read-only redline against the pull request base" sandbox="allow-same-origin" hidden></iframe>
+        <iframe id="pr-base-document" title="Commentable redline against the pull request base" sandbox="allow-same-origin" hidden></iframe>
         <div id="comment-margin" aria-label="Comments in document margin"></div>
       </div>
     </section>
     <div id="panel-divider" role="separator" tabindex="0" aria-label="Resize comments pane" aria-orientation="vertical" aria-controls="review-panel" aria-valuemin="320" aria-valuemax="390" aria-valuenow="390" title="Drag or use Left and Right arrow keys"></div>
     <aside id="review-panel" aria-label="Review and comments">
+      <div id="review-progress" role="status" class="hint" hidden></div>
       <section id="tab-rule-check" class="tab drawer" hidden>
         <div class="inline"><h2>Rule check</h2><button data-close-drawer title="Close rule findings without clearing the underlines.">Close</button></div>
         <div class="inline">
@@ -107,12 +111,14 @@
         <div class="inline"><h2>Review workflow</h2><button data-close-drawer title="Close the workflow guide.">Close</button></div>
         <details class="workflow" open><summary>Read and comment</summary><p>Right-click selected text and choose <strong>New comment</strong>, or press Ctrl+Alt+M. Ctrl+Enter saves a local draft. Use the chevron to collapse a comment to a one-line summary. Resolve collapses a thread and Unresolve expands it; for linked PR threads, confirm the update on GitHub. Click the comment body to jump to its text. Use All threads to see unplaced comments.</p></details>
         <details class="workflow"><summary>Link, stage, and post</summary><p>In Pull request, link an existing open PR or explicitly open a draft PR. Stage local drafts, then use Post feedback to check placement and confirm. Generated, stale, and out-of-diff selections stay local unless you explicitly use Post conversation note.</p></details>
-        <details class="workflow"><summary>Address comments and reply</summary><p>Use Address all open or Comments → Options → Address selected. Each draft reply and proposal stays on its comment. Review change opens a separate window to edit, apply locally, or reject the proposal. If an edit overlaps another comment's anchor, re-anchor that comment before requesting another proposal. Publishing edits and posting GitHub replies require separate approval.</p></details>
+        <details class="workflow"><summary>Read older pages and diffs</summary><p>Back and Forward restore your place after following a link. You can comment on both sides of the PR base diff and keep commenting when the source changes. The canvas keeps the original quote and follows verified edits. If it cannot find a unique match, use All threads and re-anchor the comment manually.</p></details>
+        <details class="workflow"><summary>Address comments and reply</summary><p>Use Address all open or Comments → Options → Address selected for proposals. Auto-address local instead watches local comments, applies verified edits (including structural, rule and related-file changes) and resolves fixed comments. Uncheck it or switch specifications to stop. Rebuild when ready to see the edits. GitHub actions remain manual.</p></details>
+        <details class="workflow"><summary>Apply all changes</summary><p>Apply all asks Copilot to check other open local comments against the changes and resolve verified fixes. It also requests repairs for conflicting proposals, even with automatic review off. Only repairs within your approval can apply. Check the remaining proposals if a repair is blocked.</p></details>
         <details class="workflow"><summary>Turn a comment into a rule</summary><p>Check Make this a rule on a thread. On GitHub, put <code>!rule</code> on its own line in a comment or reply. To revise a rule, add a follow-up and check Revise rule, or write <code>!rule RULE-001</code> using its number. Use Review change to approve the proposed rule and its source edits, then review any prepared reply separately.</p></details>
         <details class="workflow"><summary>Ask about or edit source</summary><p>Right-click a selection for Edit Markdown or Ask Copilot, or use a source pencil. Questions and rewrite requests start a private comment thread. Use Ask follow-up or Request change from answer on that thread. Stage manual draft keeps a standalone Markdown proposal in Activity and opens Review changes. Generated content is read-only. Undo guards against overwriting external edits.</p></details>
         <details class="workflow"><summary>Publish approved changes</summary><p>Use Publish source edits... to authorize committing and pushing accepted edits on the feature branch. This does not submit comments or resolve threads.</p></details>
         <details class="workflow"><summary>Another repository or PR</summary><p>In Diagnostics &amp; repository, use Open in separate session. The current checkout does not switch branches or PRs.</p></details>
-        <details class="workflow"><summary>Troubleshooting and privacy</summary><p>Publisher diagnostics explains build failures. Rebuild stale previews before re-anchoring. Refresh after an uncertain GitHub response rather than reposting. Review drafts and undo data stay in the local extension directory, not in the repository.</p></details>
+        <details class="workflow"><summary>Troubleshooting and privacy</summary><p>Publisher diagnostics explains build failures. Rebuild stale previews before editing directly. Refresh after an uncertain GitHub response rather than reposting. Review drafts and undo data stay in the local extension directory, not in the repository.</p></details>
       </section>
     </aside>
   </main>

@@ -8,6 +8,7 @@ let session;
 const object = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
 const string = { type: "string", minLength: 1 };
 const documentEdit = object({ file: string, before: string, after: { type: "string" }, relatedReason: string }, ["file", "before", "after"]);
+const evidence = object({ write: string, before: { type: "string" }, after: { type: "string" } }, ["write", "before", "after"]);
 const lineRange = { file: string, first: { type: "integer", minimum: 1 }, last: { type: "integer", minimum: 1 } };
 const actions = [
     ["status", "Read current specification, draft requests, preview and runtime status.", object({}), () => workspace.status()],
@@ -33,7 +34,14 @@ const actions = [
         spec: string, fingerprint: string, explanation: string, edits: { type: "array", minItems: 1, maxItems: 250, items: documentEdit },
     }, ["spec", "fingerprint", "explanation", "edits"]), input => workspace.review.stageChange(input)],
     ["read_batch", "Read the frozen targets of an editor-started comment batch.", object({ batchId: string }, ["batchId"]), input => workspace.review.readBatch(input.batchId)],
-    ["report_batch", "Stage one item outcome; never apply changes or post a reply.", object({
+    ["read_followup", "Read accepted edits, other local comments, and approved outstanding changes for a canvas follow-up.",
+        object({ spec: string, id: string }, ["spec", "id"]), input => workspace.review.work.read(input)],
+    ["report_followup", "Return evidence for fully fixed local comments and verified repairs within an approved apply operation. The canvas validates and applies them locally.", object({
+        spec: string, id: string,
+        covered: { type: "array", items: object({ key: string, reason: string, evidence: { type: "array", minItems: 1, items: evidence } }, ["key", "reason", "evidence"]) },
+        repairs: { type: "array", items: object({ id: string, reason: string, replacements: { type: "array", items: { type: "string" } } }, ["id", "reason"]) },
+    }, ["spec", "id", "covered", "repairs"]), input => workspace.review.work.report(input)],
+    ["report_batch", "Report one item. The canvas applies verified changes only for an authorized automatic batch; other changes stay staged.", object({
         batchId: string, attempt: string, itemId: string, outcome: { enum: ["edit", "expanded", "reply", "blocked", "rule"] },
         body: string, replacement: { type: "string" },
         rule: object({ group: string, title: string, issue: string, change: string, before: string, after: string }, ["group", "title", "issue", "change", "before", "after"]),
@@ -56,7 +64,7 @@ session = await joinSession({
             },
         })),
         open: async ctx => {
-            workspace ??= await ReviewWorkspace.open(process.cwd(), options => session.send(options));
+            workspace ??= await ReviewWorkspace.open(process.cwd(), options => (ctx.session ?? session).send(options));
             const spec = ctx.input?.spec ?? workspace.specs[0]?.name;
             if (!spec) throw new CanvasError("no_specifications", "No source/*/manifest.json specifications found in this session's checkout.");
             workspace.spec(spec);

@@ -598,7 +598,8 @@ test("applying one comment moves other anchors and preserves non-overlapping pro
     const updated = desk.snapshot(spec);
     const [edited, moved] = updated.drafts;
     assert.equal(edited.id, first.id);
-    assert.equal(edited.anchor.needsReanchor, true);
+    assert.equal(edited.anchor.currentQuote, "specific rule");
+    assert.equal(edited.originalAnchor.quote, "requirement");
     assert.equal(moved.id, other.id);
     assert.equal(moved.anchor.line, moved.originalAnchor.line + 1);
     assert.equal(moved.anchor.sourceMapped, true);
@@ -615,6 +616,254 @@ test("applying one comment moves other anchors and preserves non-overlapping pro
     await workspace.undo(); await refreshPreview();
     assert.equal(desk.snapshot(spec).drafts[1].anchor.line, moved.originalAnchor.line);
     assert.equal(await workspace.source(file), content);
+});
+
+test("stale comments retain display provenance while live targets follow unique text, not ambiguous duplicates", async t => {
+    const { workspace, make, file, content, root } = await fixture(t);
+    const spec = "Demo", desk = workspace.review, page = workspace.previews.get(spec);
+    page.sources = new Map([[file, content]]);
+    page.head = "displayed-head";
+    workspace.publications.set(spec, page);
+    const input = await make("requirement");
+    workspace.previews.clear();
+    const moved = `New introduction.\r\n${content}`;
+    await writeFile(path.join(root, file), moved);
+    await desk.saveDraft(input, page);
+    await assert.rejects(workspace.selection({ spec, anchor: input.element }), /Build the preview/);
+    const original = desk.snapshot(spec, page).drafts[0].originalAnchor;
+    assert.deepEqual([original.head, original.line, original.quote], ["displayed-head", 3, "requirement"]);
+    const { id } = await desk.startBatch({ spec, all: true }, "panel");
+    const { source } = (await desk.readBatch(id)).items[0];
+    assert.deepEqual([source.line, source.sourceHash, source.original], [4, digest(moved), "requirement"]);
+    await desk.cancelBatch(id);
+    await writeFile(path.join(root, file), moved + "Another requirement.\r\n");
+    const next = await desk.startBatch({ spec, all: true }, "panel");
+    assert.equal((await desk.readBatch(next.id)).items[0].source, null);
+    assert.deepEqual(desk.snapshot(spec, page).drafts[0].originalAnchor, original);
+});
+
+test("a diff addition uses the current paragraph to disambiguate a repeated quote, never the deleted side", async t => {
+    const { workspace, file, make, content } = await fixture(t);
+    const page = { base: "a".repeat(40), head: "displayed", fingerprint: await workspace.fingerprint("Demo"),
+        sources: new Map([[file, content + "This requirement is clear.\r\n"]]) };
+    const input = await make("requirement", { currentContext: "This requirement is clear.", side: "added" });
+    const anchor = await workspace.review.anchor(input, page);
+    assert.equal(anchor.line, 5);
+    for (const side of ["deleted", "mixed"])
+        assert.equal((await workspace.review.anchor({ ...input, side }, page)).start, undefined);
+    assert.equal((await workspace.review.anchor({ ...input, currentContext: "requirement" }, page)).start, undefined);
+});
+
+test("a panel keeps its rendered source when another panel rebuilds and a later build fails", async t => {
+    const { workspace, root, file, content } = await fixture(t);
+    const spec = "Demo", docs = path.join(root, "_work", "docs", spec);
+    const command = workspace.command;
+    let failure = false;
+    workspace.command = async (program, args) => {
+        if (program !== "dotnet") return command(program, args);
+        if (failure) throw new Error("Publisher failed");
+        const text = await workspace.source(file);
+        const line = text.split("\n").findIndex(value => value.includes("requirement")) + 1;
+        await writeFile(path.join(docs, "fixture.stsmap.json"), JSON.stringify({ schema: 1, map: { sec_1: { file, line } } }));
+        await writeFile(path.join(docs, "index.html"), `<body>${text}</body>`);
+        return "Rendered";
+    };
+    const a = await startServer(workspace, spec, "one"), b = await startServer(workspace, spec, "two");
+    const post = async (server, action, input = {}) => {
+        const url = new URL(server.url);
+        const response = await fetch(new URL(`api/${action}`, url), { method: "POST",
+            headers: { "Content-Type": "application/json", "Origin": url.origin, "X-Review-Key": url.pathname.split("/")[1] },
+            body: JSON.stringify({ spec, ...input }) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        return result;
+    };
+    try {
+        const { page, fingerprint } = await post(a, "build");
+        await writeFile(path.join(root, file), "New introduction.\r\n" + content);
+        await post(b, "build");
+        failure = true;
+        await assert.rejects(post(a, "build"), /Publisher failed/);
+        const selection = { page, fingerprint, element: "sec_1", quote: "requirement", body: "Keep reviewing." };
+        await assert.rejects(post(b, "thread-create", selection), /no longer available/);
+        await post(a, "thread-create", selection);
+        const { drafts } = await post(a, "review", { page });
+        assert.equal(drafts[0].anchor.line, 3);
+        const { id } = await post(a, "batch-start", { all: true });
+        assert.equal((await workspace.review.readBatch(id)).items[0].source.line, 4);
+    } finally { await Promise.all([a.close(), b.close()]); }
+});
+
+test("continuous mode handles local changes only, deduplicates outcomes and cancels late work", async t => {
+    const { workspace, make, file, content, sends } = await fixture(t);
+    const spec = "Demo", desk = workspace.review, record = desk.record(spec), work = desk.work;
+    const page = workspace.previews.get(spec);
+    page.sources = new Map([[file, content]]);
+    workspace.publications.set(spec, page);
+    record.pr = { state: "open", id: "linked" };
+    desk.github.threads = async () => assert.fail("Automatic work must not fetch GitHub threads");
+    const later = await make("Another line");
+    await desk.saveDraft(await make("Scope"));
+    await desk.saveDraft(await make("requirement"));
+    await work.watch(spec, "panel", true);
+    t.after(() => work.close("panel"));
+    await assert.rejects(work.watch(spec, "other", true), /another panel/);
+    const job = await desk.readBatch(record.batches[0].id);
+    assert.equal(job.revision, null);
+    for (const [i, replacement] of ["Applicability", "rule"].entries())
+        await desk.reportBatch({ batchId: job.id, attempt: job.attempt, itemId: job.items[i].itemId, outcome: "edit", body: "Fixed", replacement });
+    assert.equal(await workspace.source(file), content.replace("Scope", "Applicability").replace("requirement", "rule"));
+    assert(record.drafts.every(item => item.resolved));
+    assert.equal(sends.length, 1);
+    await desk.saveDraft(later, page);
+    await new Promise(resolve => setTimeout(resolve, 650));
+    assert.equal(sends.length, 2);
+    const next = await desk.readBatch(record.batches.at(-1).id);
+    assert.equal(next.items[0].source.original, "Another line");
+    await desk.reportBatch({ batchId: next.id, attempt: next.attempt, itemId: next.items[0].itemId, outcome: "blocked", body: "Needs decision" });
+    await work.scan(spec, work.watches.get(spec));
+    assert.equal(sends.length, 2);
+    await desk.reply({ spec, key: next.items[0].key, body: "Clarification" });
+    await work.scan(spec, work.watches.get(spec));
+    const outdated = await desk.readBatch(record.batches.at(-1).id);
+    await desk.reply({ spec, key: next.items[0].key, body: "New instructions" });
+    await desk.reportBatch({ batchId: outdated.id, attempt: outdated.attempt, itemId: outdated.items[0].itemId,
+        outcome: "edit", replacement: "Obsolete", body: "Earlier reply" });
+    assert.equal(desk.bulkPlan(spec).changes.length, 0);
+    await work.scan(spec, work.watches.get(spec));
+    const last = await desk.readBatch(record.batches.at(-1).id);
+    await work.watch(spec, "panel", false);
+    await assert.rejects(desk.reportBatch({ batchId: last.id, attempt: last.attempt, itemId: last.items[0].itemId,
+        outcome: "edit", replacement: "Late", body: "Late result" }), /no longer active/);
+    assert.equal(record.drafts.at(-1).resolved, false);
+    assert(!record.drafts.at(-1).fix);
+    assert.match(await workspace.source(file), /Another line/);
+});
+
+test("automatic batches verify a marked rule and a structural change with a companion file", async t => {
+    const { workspace, root, file, make } = await fixture(t);
+    const spec = "Demo", guide = "docs/guide.md", desk = workspace.review;
+    await mkdir(path.join(root, "docs"));
+    await writeFile(path.join(root, guide), "See Scope.");
+    const command = workspace.command;
+    workspace.command = async (program, args) => args[0] === "--literal-pathspecs" && args.at(-1) === guide
+        ? `100644 ${"a".repeat(40)} 0\t${guide}\0` : command(program, args);
+    await desk.saveDraft(await make("Scope"));
+    const rule = await desk.saveDraft(await make("requirement"));
+    await desk.markRule({ spec, key: `local:${rule.id}`, marked: true });
+    await desk.work.watch(spec, "panel", true);
+    t.after(() => desk.work.close("panel"));
+    const job = await desk.readBatch(desk.record(spec).batches[0].id);
+    await desk.reportBatch({ batchId: job.id, attempt: job.attempt, itemId: job.items[0].itemId, outcome: "expanded",
+        body: "Rename heading and reference", edits: [{ file, before: "Scope", after: "Applicability" },
+            { file: guide, before: "Scope", after: "Applicability", relatedReason: "Same heading" }] });
+    await desk.reportBatch({ batchId: job.id, attempt: job.attempt, itemId: job.items[1].itemId, outcome: "rule",
+        body: "Apply rule", rule: sampleRule, edits: [{ file, before: "requirement", after: "obligation" }] });
+    assert.equal(await readFile(path.join(root, guide), "utf8"), "See Applicability.", desk.work.status(spec).message);
+    assert.match(await workspace.source(file), /obligation/);
+    assert.equal((await readRules(root)).rules.get("RULE-001").title, sampleRule.title);
+    assert.deepEqual(desk.snapshot(spec).drafts.map(entry => entry.resolved), [true, true]);
+});
+
+test("Apply all checks other local comments against actual writes and rejects unsupported or outdated evidence", async t => {
+    const { workspace, file, make, sends } = await fixture(t);
+    const spec = "Demo", desk = workspace.review;
+    const shared = await desk.saveDraft(await make("requirement", { body: "Use obligation." }));
+    const remaining = await desk.saveDraft(await make("requirement", { body: "Specify a subject too." }));
+    const unrelated = await desk.saveDraft(await make("Another line"));
+    await desk.stageChange({ spec, fingerprint: await workspace.fingerprint(spec), explanation: "Use obligation",
+        edits: [{ file, before: "requirement", after: "obligation" }] });
+    const result = await desk.applyAllChanges({ spec, token: desk.bulkPlan(spec).token, confirm: true }, "panel");
+    assert.equal(sends.length, 1);
+    assert.match(sends[0].prompt, /read_followup/);
+    const query = { spec, id: result.followup };
+    const context = await desk.work.read(query);
+    assert.deepEqual(context.comments.map(entry => entry.key), [`local:${shared.id}`, `local:${remaining.id}`, `local:${unrelated.id}`]);
+    await desk.reply({ spec, key: `local:${remaining.id}`, body: "And explain it." });
+    const report = await desk.work.report({ ...query, repairs: [], covered: context.comments.map(comment => ({
+        key: comment.key, evidence: [{ write: context.accepted[0].id, before: "requirement",
+            after: comment.key === `local:${unrelated.id}` ? "invented" : "obligation" }],
+        reason: "Replaced requirement with obligation in Scope.",
+    })) });
+    assert.equal(report.resolved, 1);
+    assert.match(report.errors[0], /no longer eligible/);
+    assert.match(report.errors[1], /Cite an accepted edit/);
+    assert.deepEqual(desk.snapshot(spec).drafts.map(item => item.resolved), [true, false, false]);
+    await assert.rejects(desk.work.report({ ...query, repairs: [], covered: [] }), /no longer active/);
+    await workspace.undo();
+    assert.equal(desk.snapshot(spec).drafts[0].resolved, false);
+});
+
+test("Apply all resolves duplicate proposals against the same accepted span and undo reopens both", async t => {
+    const { workspace, make, sends } = await fixture(t);
+    const spec = "Demo", desk = workspace.review;
+    await desk.saveDraft(await make("requirement"));
+    await desk.saveDraft(await make("requirement", { body: "Same correction here." }));
+    const { id } = await desk.startBatch({ spec, all: true }, "panel");
+    const batch = await desk.readBatch(id);
+    for (const item of batch.items)
+        await desk.reportBatch({ batchId: id, attempt: batch.attempt, itemId: item.itemId, outcome: "edit", replacement: "rule", body: "Use rule" });
+    const result = await desk.applyAllChanges({ spec, token: desk.bulkPlan(spec).token, confirm: true }, "panel");
+    assert.equal(result.remaining, 0);
+    assert.equal(sends.length, 1);
+    assert.deepEqual(result.resolved, batch.items.map(item => item.key));
+    assert.equal(workspace.state.accepted.length, 1);
+    await workspace.undo();
+    assert.deepEqual(desk.snapshot(spec).drafts.map(item => item.resolved), [false, false]);
+    assert.equal(desk.bulkPlan(spec).changes.length, 2);
+});
+
+test("partial apply schedules one repair and preserves the first edit when rebasing a wider proposal", async t => {
+    const { workspace, file, content, sends } = await fixture(t);
+    const spec = "Demo", desk = workspace.review, fingerprint = await workspace.fingerprint(spec);
+    for (const [before, after] of [["bold", "important"], ["**bold** requirement", "**bold** obligation"]])
+        await desk.stageChange({ spec, fingerprint, explanation: "Edit text", edits: [{ file, before, after }] });
+    const result = await desk.applyAllChanges({ spec, token: desk.bulkPlan(spec).token, confirm: true }, "panel");
+    assert.equal(result.remaining, 1);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].mode, "enqueue");
+    const query = { spec, id: result.followup };
+    const context = await desk.work.read(query);
+    const [repair] = context.repairs;
+    assert.deepEqual(repair.allowed, ["obligation"]);
+    const report = await desk.work.report({ ...query, covered: [], repairs: [{ id: repair.id, replacements: repair.allowed, reason: "Preserve important." }] });
+    assert.deepEqual(report, { applied: 1, resolved: 0, errors: [] });
+    assert.equal(await workspace.source(file), content.replace("bold", "important").replace("requirement", "obligation"));
+    assert.equal(desk.bulkPlan(spec).changes.length, 0);
+    assert.equal(sends.length, 1);
+});
+
+test("competing replacements stay pending and cannot authorize a broader automatic repair", async t => {
+    const { workspace, file, content, sends } = await fixture(t);
+    const spec = "Demo", desk = workspace.review, fingerprint = await workspace.fingerprint(spec);
+    for (const after of ["rule", "obligation"])
+        await desk.stageChange({ spec, fingerprint, explanation: "Change", edits: [{ file, before: "requirement", after }] });
+    const { followup: id } = await desk.applyAllChanges({ spec, token: desk.bulkPlan(spec).token, confirm: true }, "panel");
+    const { repairs } = await desk.work.read({ spec, id });
+    assert.match(repairs[0].blocked, /competes/);
+    const result = await desk.work.report({ spec, id, covered: [], repairs: [{ id: repairs[0].id, replacements: ["unapproved"], reason: "Override" }] });
+    assert.equal(result.applied, 0);
+    assert.equal(desk.bulkPlan(spec).changes.length, 1);
+    assert.equal(await workspace.source(file), content.replace("requirement", "rule"));
+    assert.equal(sends.length, 1);
+});
+
+test("repair can handle an entirely stale set and never reapplies an undone edit", async t => {
+    const { workspace, file, root, content } = await fixture(t);
+    const spec = "Demo", desk = workspace.review, fingerprint = await workspace.fingerprint(spec);
+    await desk.stageChange({ spec, fingerprint, explanation: "Clarify", edits: [{ file, before: "requirement", after: "obligation" }] });
+    const external = "External introduction.\r\n" + content;
+    await writeFile(path.join(root, file), external);
+    const result = await desk.applyAllChanges({ spec, token: desk.bulkPlan(spec).token, confirm: true }, "panel");
+    assert.equal(result.applied.length, 0);
+    const query = { spec, id: result.followup };
+    const { repairs } = await desk.work.read(query);
+    const report = { ...query, covered: [], repairs: [{ id: repairs[0].id, replacements: repairs[0].allowed, reason: "Use the moved passage." }] };
+    assert.equal((await desk.work.report(report)).applied, 1);
+    assert.equal(await workspace.source(file), external.replace("requirement", "obligation"));
+    await workspace.undo();
+    await assert.rejects(desk.work.report(report), /no longer active/);
+    assert.equal(await workspace.source(file), external);
 });
 
 test("larger proposals wait for ordinary edits and require individual approval", async t => {

@@ -44,16 +44,20 @@ export function editSpan(before, { start, end, replacement }) {
     suffix = Math.min(suffix, shared - prefix);
     return { start: start + prefix, end: end - suffix, replacement: replacement.slice(prefix, replacement.length - suffix) };
 }
-function shiftRange(range, spans, { after, lineAt }) {
-    let delta = 0;
+function shiftRange(range, spans, { after, lineAt }, followEdits) {
+    let delta = 0, growth = 0;
     for (const { start, end, replacement } of spans) {
         if (start === end && !replacement.length) continue;
         if (end <= range.start) delta += replacement.length - (end - start);
-        else if (start < range.end) return null;
+        else if (start < range.end) {
+            if (!followEdits || start < range.start || end > range.end) return null;
+            growth += replacement.length - (end - start);
+        }
     }
-    const start = range.start + delta, end = range.end + delta;
-    if (after.slice(start, end) !== range.original) return null;
-    return { ...range, start, end, line: lineAt(start), endLine: lineAt(Math.max(start, end - 1)) };
+    const start = range.start + delta, end = range.end + delta + growth;
+    const original = after.slice(start, end);
+    if (followEdits ? !original.trim() : original !== range.original) return null;
+    return { ...range, start, end, original, line: lineAt(start), endLine: lineAt(Math.max(start, end - 1)) };
 }
 export function addedLines(patch = "") {
     const result = new Set();
@@ -88,6 +92,7 @@ export class ReviewWorkspace {
         this.state.reviews ??= {};
         this.review = new ReviewDesk(this);
         this.previews = new Map();
+        this.publications = new Map();
         this.queue = Promise.resolve();
         this.building = false;
         this.lastBuild = null;
@@ -135,11 +140,21 @@ export class ReviewWorkspace {
             "Unsupported or corrupt review state; retained on disk.");
         const workspace = new ReviewWorkspace(root, branch, send, specs, stateFile, state, disk);
         let interrupted = false;
-        for (const review of Object.values(state.reviews)) for (const batch of review.batches ?? []) {
-            if (batch.state !== "applying") continue;
-            batch.state = "recovery";
-            batch.error = "Source application was interrupted. Check Activity and use Undo last edit to recover.";
-            interrupted = true;
+        for (const review of Object.values(state.reviews)) {
+            if (review.followup?.state === "queued") {
+                Object.assign(review.followup, { state: "blocked", message: "Review follow-up interrupted. Check pending changes before retrying Apply all." });
+                interrupted = true;
+            }
+            for (const batch of review.batches) {
+                if (batch.state === "applying") {
+                    batch.state = "recovery";
+                    batch.error = "Source application was interrupted. Check Activity and use Undo last edit to recover.";
+                } else if (batch.automatic && ["queued", "running"].includes(batch.state)) {
+                    batch.state = "cancelled";
+                    batch.error = "Automatic review was interrupted. Turn it on again to address remaining comments.";
+                } else continue;
+                interrupted = true;
+            }
         }
         const movedQuestions = workspace.review.migrateConversations();
         if (!disk || interrupted || movedQuestions) await workspace.save();
@@ -187,6 +202,7 @@ export class ReviewWorkspace {
             const text = JSON.stringify(this.state, null, 2);
             await atomic(this.stateFile, text);
             this.disk = digest(text);
+            this.review.work.changed();
         } catch (error) {
             this.storageConflict = true;
             if (error.code === "EEXIST") throw new Error("Review storage is locked by another process or an interrupted save. Existing data was not overwritten.");
@@ -218,7 +234,7 @@ export class ReviewWorkspace {
         const components = parts.map(part => part.toLowerCase());
         check(!this.specs.some(other => other.name !== spec && (components.includes(other.name.toLowerCase()) ||
             other.main?.toLowerCase() === file.toLowerCase())), "Related edits cannot target another specification.");
-        check(!Object.values(this.previews.get(spec)?.map ?? {}).some(location => location.generated && location.file.toLowerCase() === file.toLowerCase()),
+        check(!Object.values((this.previews.get(spec) ?? this.publications.get(spec))?.map ?? {}).some(location => location.generated && location.file.toLowerCase() === file.toLowerCase()),
             "Related edits cannot target generated Markdown.");
         const listed = await this.command("git", ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", file]);
         const entries = listed.split("\0").filter(Boolean);
@@ -239,19 +255,31 @@ export class ReviewWorkspace {
         if (relatedSpec) return (await this.relatedSource(relatedSpec, file)).text;
         return file === rulesFile ? (await readRules(this.root)).text : this.source(file);
     }
-    async fingerprintInputs(specName) {
+    async fingerprintInputs(specName, displayCache) {
         const entries = new Map();
+        // Only the reader's change indicator may reuse a digest. Edit checks always read the bytes.
+        const add = async (relative, file) => {
+            if (!displayCache) { entries.set(relative, digest(await readFile(file))); return; }
+            const { size, mtimeMs, ctimeMs, ino } = await lstat(file);
+            const stamp = `${size}:${mtimeMs}:${ctimeMs}:${ino}`;
+            let entry = displayCache.get(relative);
+            if (entry?.stamp !== stamp) {
+                entry = { stamp, hash: digest(await readFile(file)) };
+                displayCache.set(relative, entry);
+            }
+            entries.set(relative, entry.hash);
+        };
         const visit = async (directory, prefix) => {
             for (const entry of await readdir(directory, { withFileTypes: true })) {
                 check(!entry.isSymbolicLink(), `Preview input cannot be a symbolic link: ${entry.name}`);
                 const relative = `${prefix}/${entry.name}`;
                 if (entry.isDirectory()) await visit(path.join(directory, entry.name), relative);
-                else if (entry.isFile()) entries.set(relative, digest(await readFile(path.join(directory, entry.name))));
+                else if (entry.isFile()) await add(relative, path.join(directory, entry.name));
             }
         };
         await visit(path.join(this.root, "source", specName), `source/${specName}`);
         for (const entry of await readdir(path.join(this.root, "source"), { withFileTypes: true })) {
-            if (entry.isFile()) entries.set(`source/${entry.name}`, digest(await readFile(path.join(this.root, "source", entry.name))));
+            if (entry.isFile()) await add(`source/${entry.name}`, path.join(this.root, "source", entry.name));
         }
         for (const directory of ["model", ".config"]) {
             try { await visit(path.join(this.root, directory), directory); }
@@ -276,7 +304,7 @@ export class ReviewWorkspace {
             }
         }
     }
-    projectRange(range, { fingerprint, sourceHash, reuseWrites } = {}) {
+    projectRange(range, { fingerprint, sourceHash, reuseWrites, followEdits = false } = {}) {
         if ((sourceHash === undefined || sourceHash === range.sourceHash) &&
             (fingerprint === undefined || fingerprint === range.fingerprint)) return range;
         let current = range;
@@ -311,7 +339,7 @@ export class ReviewWorkspace {
                 }
                 if (current.reused && current.start === current.end && change.spans.some(span =>
                     span.start <= current.start && current.start <= span.end && (span.start !== span.end || span.replacement))) return null;
-                current = shared ?? shiftRange(current, change.spans, this.#projectionInput(change));
+                current = shared ?? shiftRange(current, change.spans, this.#projectionInput(change), followEdits);
                 if (!current) return null;
                 current.sourceHash = change.afterHash;
             } else if (!match) continue;
@@ -368,21 +396,29 @@ export class ReviewWorkspace {
                 const sourceMap = await json(path.join(directory, mapFiles[0]));
                 check(sourceMap.schema === 1 && sourceMap.map, "Unsupported publisher source map.");
                 check(fingerprint === await this.fingerprint(name), "Sources changed during rendering. Rebuild again.");
-                const files = {};
+                const files = {}, sources = new Map();
                 const anchors = [];
                 for (const item of Object.values(sourceMap.map)) {
                     if (/^source\/.*\.(md|json)$/i.test(item.file) && !files[item.file]) {
                         const content = await this.source(item.file);
                         files[item.file] = digest(content);
+                        if (item.file.endsWith(".md")) sources.set(item.file, content);
                         if (item.file.endsWith(".md")) {
                             for (const match of content.matchAll(/\{#([A-Za-z][\w.-]*)[^}]*\}/g)) anchors.push(match[1]);
                         }
                     }
                 }
-                const preview = { name, map: sourceMap.map, files, anchors: [...new Set(anchors)], fingerprint, built: new Date().toISOString() };
+                const head = (await this.command("git", ["rev-parse", "HEAD"])).trim();
+                const html = await readFile(path.join(directory, "index.html"), "utf8");
+                check(fingerprint === await this.fingerprint(name), "Sources changed during rendering. Rebuild again.");
+                const preview = { name, map: sourceMap.map, files, anchors: [...new Set(anchors)], fingerprint, head, built: new Date().toISOString() };
+                // Keep the bytes that produced this page server-side, independent of edit eligibility.
+                Object.defineProperties(preview, { sources: { value: sources }, html: { value: html } });
+                this.publications.set(name, { name, map: preview.map, files, fingerprint });
                 this.previews.set(name, preview);
+                this.review.work.changed();
                 this.lastBuild = { spec: name, success: true, output, time: preview.built };
-                return { ...preview, output };
+                return Object.assign(preview, { output });
             } catch (error) {
                 this.lastBuild = { spec: name, success: false, output: error.stderr || error.stdout || error.message, time: new Date().toISOString() };
                 throw new Error(this.lastBuild.output);
@@ -425,7 +461,16 @@ export class ReviewWorkspace {
                 const latest = await this.review.live(record, options);
                 check(latest.baseHead === base, "The PR base moved while rendering. Refresh and try again.");
                 check(await this.fingerprint(name) === fingerprint, "Sources changed while rendering. Enable the PR base diff again.");
-                return { directory, docs, base, relative: `${name}/diff.html` };
+                const publication = this.publications.get(name) ?? this.previews.get(name);
+                const sources = new Map();
+                for (const location of Object.values(publication?.map ?? {})) {
+                    if (!location.generated && location.file.endsWith(".md") && location.file !== "source/agreement-of-use.md" &&
+                        Object.hasOwn(publication.files, location.file) && !sources.has(location.file))
+                        sources.set(location.file, await this.source(location.file));
+                }
+                const head = (await this.command("git", ["rev-parse", "HEAD"])).trim();
+                check(await this.fingerprint(name) === fingerprint, "Sources changed while capturing the diff.");
+                return { directory, docs, base, relative: `${name}/diff.html`, name, head, fingerprint, sources };
             } catch (error) {
                 await rm(directory, { recursive: true, force: true });
                 throw error;
@@ -435,15 +480,19 @@ export class ReviewWorkspace {
     async preview(name) {
         const value = this.previews.get(name);
         check(value, "Build the preview first. Stale published pages are not used for editing.");
-        check(value.fingerprint === await this.fingerprint(name), "Preview is stale because source/model files changed. Rebuild before selecting or commenting.");
+        check(value.fingerprint === await this.fingerprint(name), "Preview is stale because source/model files changed. Rebuild before editing.");
         return value;
     }
-    async selection({ spec, anchor, quote = "" }) {
+    async selection({ spec, anchor, quote = "", fingerprint }) {
         const preview = await this.preview(spec);
+        check(!fingerprint || preview.fingerprint === fingerprint, "The displayed page changed. Rebuild before editing.");
         const location = preview.map[anchor];
         check(location, "This element has no publisher source mapping.");
         const text = await this.source(location.file);
         check(digest(text) === preview.files[location.file], "Source changed. Rebuild the preview.");
+        return this.selectionIn(text, location, spec, anchor, quote);
+    }
+    selectionIn(text, location, spec, anchor, quote) {
         const generated = location.generated || !location.file.endsWith(".md") || location.file === "source/agreement-of-use.md";
         if (generated) return { ...location, generated: true, original: text, sourceHash: digest(text), spec, anchor, quote };
         let { start, end } = sourceRange(text, location.line, location.endLine ?? location.line);
@@ -674,6 +723,11 @@ export class ReviewWorkspace {
             }
             this.state.accepted.pop();
             this.state.requests.find(item => item.id === change.id).status = "undone";
+            for (const review of Object.values(this.state.reviews)) for (const draft of review.drafts) {
+                if (!draft.fix?.writes.includes(change.id)) continue;
+                draft.resolved = false;
+                delete draft.fix;
+            }
             for (const review of Object.values(this.state.reviews)) for (const job of review.batches) {
                 if (!job.writes?.includes(change.id)) continue;
                 for (const item of job.items) {

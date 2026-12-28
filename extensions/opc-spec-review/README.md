@@ -2,8 +2,8 @@
 
 Review the Publisher's rendered specification in Copilot as readers will see
 it. Check the wording, tables, figures, and links in context, then leave feedback
-on a selected passage. Saving a draft does not post it to GitHub or edit the
-specification.
+on a selected passage. Drafts stay local. With **Auto-address local** on,
+saving a comment can trigger a local source edit, never a GitHub write.
 
 ## Open the review
 
@@ -29,7 +29,10 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
 ## Read, comment, and share feedback
 
 1. **Read the rendered document.** Pick a document in **Specification** and
-   use **Rebuild HTML** when the source changes. Open **More tools** → **Find**.
+   use **Rebuild HTML** when you want to see source changes. After following
+   a link within the document, use **Back** and **Forward** to return to your
+   reading position. The current document and PR base diff keep separate
+   histories. Open **More tools** → **Find**.
    Use **Find next** or Enter to highlight and center the next match, and
    **Find previous** or Shift+Enter to go back. Both directions wrap around.
    Drag the pane splitter or use its arrow keys to make room for the
@@ -38,6 +41,11 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
    comment** or press Ctrl+Alt+M. You can also focus a section and press the
    shortcut. Explain what's unclear or what should change. **Save draft** or
    Ctrl+Enter saves locally; Escape returns to the document without saving.
+   You can keep commenting when **Source changed** appears. The canvas saves
+   your original quote and maps it to the current Markdown separately. It
+   follows known edits and looks for a unique match in context after outside
+   changes. If it cannot place the comment, find it in **All threads** and
+   choose **Thread actions → Re-anchor**. Rebuild before editing text directly.
 3. **Follow the discussion.** In **Comments → Options**, **In context** shows comments alongside their
    anchors. Use **All threads** to find resolved or unplaced comments.
    Click a comment or choose **Show in document** to jump to its passage.
@@ -70,9 +78,8 @@ and apply edits:
    under `source/`, `docs/`, or at the repository root, not generated output,
    editorial guidance, or another specification. If a related file changes
    after staging, request a new proposal.
-   Verified, non-overlapping anchors and proposals shift when the canvas applies an edit. If the selected
-   passage changed, re-anchor the local comment before asking again. GitHub's
-   original thread position stays unchanged. Neither asking
+   Verified, non-overlapping proposals shift when the canvas applies an edit.
+   GitHub's original thread position stays unchanged. Neither asking
    nor applying commits, pushes, or posts anything. Use **Publish source edits**
    separately to authorize committing and pushing accepted edits.
 2. **Reply, then resolve.** For a linked PR batch, review and edit the prepared
@@ -83,8 +90,25 @@ and apply edits:
    collapses the thread; unresolving expands it. For linked GitHub threads,
    these actions require GitHub permission. The canvas updates the affected
    comment once GitHub confirms the change, without reloading the discussion.
-   Unposted drafts resolve only in the canvas. A completed batch never resolves
-   a thread.
+   Unposted drafts resolve only in the canvas. A one-shot request alone never
+   resolves a thread.
+
+### Address local comments automatically
+
+Check **Auto-address local** in place of **Address all open** to let Copilot
+work through existing and new local review comments for this specification.
+This authorizes the canvas to apply verified changes without a separate
+confirmation, including structural edits, marked rules and required changes
+to permitted related files. The canvas resolves comments after the edits
+land. It leaves questions, blocked requests and ambiguous passages open.
+It doesn't apply unrelated pending proposals or act on GitHub threads.
+
+Automatic edits leave your page, selection and open draft in place. Choose
+**Rebuild HTML** when ready. The canvas groups changes to comments and
+doesn't repeatedly prompt for an unchanged blocked request. Add a reply or
+re-anchor to supply new information. Uncheck the box, switch specifications
+or close the owning panel to stop automatic work. Restarting the extension
+doesn't restore permission. Use **Undo last edit** to reverse a local write.
 
 If no PR exists, you can keep drafting or choose **Open draft PR**. The canvas
 asks you to review the base, topic branch, and included commits and to authorize
@@ -114,8 +138,10 @@ Choose **View → PR base diff** in a linked review to compare the current check
 including uncommitted edits, against the PR's live base commit. In the rendered
 redline, deletions are struck through and additions are underlined. Choose
 **Current document** to leave the redline. This is separate from **Tracked changes**,
-which shows proposed edits. The redline is read-only and does not change
-repository source. It needs a local copy of the base commit and that commit's
+which shows proposed edits. Select text and use **New comment** or Ctrl+Alt+M
+on either side of the redline. Deleted and mixed passages retain their quote
+and base revision; they don't point at guessed current text. You can't edit
+source directly in this view. It needs a local copy of the base commit and that commit's
 published STS artifact.
 
 The comment pane remembers its view, filter, and sort order for each
@@ -130,22 +156,29 @@ anchor. **Close** leaves the proposal pending and keeps your wording changes
 for this open canvas. **Apply locally** writes the displayed proposal to
 Markdown; **Reject proposal** leaves source untouched. The preview rebuilds
 once when the window closes if you applied any edits. The window closes
-automatically once all its proposals have been reviewed. Overlapping or stale
-changes must be proposed again against current content.
+automatically once all its proposals have been reviewed.
 
 **Apply all changes** reviews the pending suggestions for the current
 specification in one confirmation. It applies individual changes before complex
-groups, skips conflicts while continuing with independent changes, and resolves
-only comments whose proposed changes applied. Linked GitHub resolutions are
-included in the confirmation; reply-only comments remain open. No source is
-published and no replies are posted. Bulk apply uses the staged proposals;
+groups and continues past conflicts. It resolves the originating comments and
+checks other open local comments against the applied edits. Copilot must cite
+an actual change and explain how it fully addresses the discussion. Linked
+GitHub resolutions for directly applied proposals require the confirmation.
+No source is published and no replies are posted. Bulk apply uses the staged proposals;
 to apply wording you edited in the review window, use **Apply locally** there.
+
+If changes conflict, **Apply all changes** queues a follow-up even when
+**Auto-address local** is off. The canvas applies verified repairs only within
+the original approval. It won't overwrite a competing edit. If a request is
+blocked, review the remaining proposals and request fresh wording or retry
+**Apply all changes**. **Cancel follow-up** stops pending work, not edits
+already applied.
 
 An agent can use `change_review_context` to get the current fingerprint and
 authored paths, then `stage_change` with that fingerprint, an explanation, and
 exact, uniquely matching `before` text with its `after` replacement. Stage each
 independent edit separately, and submit dependent edits together in one call.
-The agent stages suggestions only; it cannot approve or publish them through the canvas.
+Standalone suggestions stay staged until you approve them.
 
 ## Check a specification against the rules
 
@@ -244,7 +277,9 @@ Switching modes does not rebuild the preview or modify generated output, and
 figures retain their original colors.
 It blocks scripts and remote assets; GitHub credentials stay with the local CLI
 and never reach the browser. The loopback server requires its per-panel token for
-writes. Nothing is sent to Copilot or GitHub merely by selecting and saving a comment.
+writes. Selecting text never sends it to Copilot. Saving a local comment sends
+it for review only when automatic review is on. Apply all can also send open
+local comments and accepted edits to Copilot for verification.
 
 ## Development
 

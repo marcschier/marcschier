@@ -46,11 +46,12 @@ export function rangeFor(node, quote) {
     return range;
 }
 
-export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, getSpec, tab, requestCard,
+export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, canEdit, getSpec, tab, requestCard,
     beforeRender, afterRender, onSnapshot, editInPlace, editingInPlace, openSource, reviewChange }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
     const checked = new Set(), replyInputs = new Map(), questionInputs = new Map();
+    const mounted = new WeakSet();
     const collapsedThreads = new Map();
     let preferencesLoaded = false, revealed;
     const args = input => ({ spec: getSpec(), ...input });
@@ -89,7 +90,20 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             $("selection-comment").disabled = true;
             return null;
         }
-        selection = { element: mapped?.id ?? "", quote, locator: nodePath(block), context: plain(block.textContent).slice(0, 500),
+        let side, currentContext;
+        if (preview.base) {
+            const root = range?.commonAncestorContainer ?? node;
+            const owner = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement;
+            const fragment = range?.cloneContents();
+            const only = tag => fragment?.children.length === 1 && fragment.firstElementChild.matches(tag) &&
+                plain(fragment.firstElementChild.textContent) === quote;
+            side = owner.closest("del") ? "deleted" : owner.closest("ins") ? "added" :
+                only("del") ? "deleted" : only("ins") ? "added" : fragment?.querySelector("del") ? "mixed" : "unchanged";
+            const currentBlock = block.cloneNode(true);
+            currentBlock.querySelectorAll("del,.src").forEach(node => node.remove());
+            currentContext = plain(currentBlock.textContent).slice(0, 4000);
+        }
+        selection = { page: preview.page, side, currentContext, element: mapped?.id ?? "", quote, locator: nodePath(block), context: plain(block.textContent).slice(0, 500),
             across: current?.isCollapsed === false && owner(current.anchorNode) !== owner(current.focusNode),
             ...(range ? {
                 startPoint: { path: nodePath(range.startContainer, true), offset: range.startOffset },
@@ -141,7 +155,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         event.preventDefault();
         const range = current.getRangeAt(0);
         const target = range.startContainer;
-        const mapped = getPreview()?.map[anchor.element];
+        const mapped = canEdit() && getPreview()?.map[anchor.element];
         const exact = anchor.element && rangeFor(doc.getElementById(anchor.element), anchor.quote);
         const eligible = !anchor.across && mapped && !mapped.generated && mapped.file.endsWith(".md") &&
             mapped.file !== "source/agreement-of-use.md" && target === range.endContainer &&
@@ -195,12 +209,24 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             return doc.getElementById(matches[0][0]);
         };
         if (anchor) {
+            if (preview.base) {
+                if (anchor.base !== preview.base) return null;
+                if (anchor.fingerprint === preview.fingerprint) {
+                    const node = byPath(doc.body, anchor.locator);
+                    const range = anchoredRange(doc, anchor);
+                    if (node && (range || !anchor.quote)) return { node, range };
+                }
+                const candidates = [...doc.querySelectorAll(BLOCK)].filter(node => plain(node.textContent) === anchor.context)
+                    .map(node => ({ node, range: rangeFor(node, anchor.quote) })).filter(item => item.range);
+                return candidates.length === 1 ? candidates[0] : null;
+            }
+            if (anchor.base && !anchor.sourceMapped) return null;
             if (anchor.needsReanchor) return null;
             if (anchor.fingerprint === preview.fingerprint) {
                 if (anchor.sourceMapped) {
                     if (anchor.sourceHash !== preview.files[anchor.file]) return null;
                     const node = mapped(anchor.file, anchor.line, anchor.endLine);
-                    return node && { node, range: rangeFor(node, anchor.quote) };
+                    return node && { node, range: rangeFor(node, anchor.currentQuote ?? anchor.quote) };
                 }
                 const node = byPath(doc.body, anchor.locator) ?? doc.getElementById(anchor.element);
                 if (!node) return null;
@@ -433,7 +459,9 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             }
             body.append(mark);
         }
+        if (thread.anchor?.base) body.append(element("p", `PR base diff · ${thread.anchor.side} · ${thread.anchor.base.slice(0, 12)}`, "meta"));
         if (thread.anchor?.quote) body.append(element("blockquote", thread.anchor.quote));
+        if (thread.fix?.reason) body.append(element("p", `Resolved locally: ${thread.fix.reason}`, "hint"));
         const original = thread.originalAnchor;
         if (original && original !== thread.anchor && (original.file !== thread.anchor?.file || original.line !== thread.anchor?.line || original.head !== thread.anchor?.head))
             body.append(element("p", `Originally: ${original.file ?? "rendered text"}${original.line ? `:${original.line}` : ""}${original.head ? ` · ${original.head.slice(0, 12)}` : ""}`, "meta"));
@@ -556,7 +584,8 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         $("stage-review").hidden = !snapshot.drafts.some(item => item.state === "draft" && !item.conversation && !item.resolved && !item.noteWrite);
         $("submit-review").hidden = !open || !snapshot.drafts.some(item => item.state === "staged" && !item.noteWrite && !item.resolved);
         $("post-note").hidden = !open || !snapshot.drafts.some(item => !item.conversation && !item.noteWrite && ["draft", "staged"].includes(item.state));
-        $("address-all").disabled = !present.size;
+        $("address-all").disabled = !present.size || !!snapshot.work?.pending;
+        $("address-all").hidden = !!snapshot.work?.enabled;
         $("address-selected").disabled = !checked.size;
         const filter = $("thread-filter").value;
         const visible = threads.filter(item => item.key === revealed || (listMode
@@ -647,8 +676,9 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
 
     async function update(force = false) {
         if (!getSpec()) return;
-        const id = ++request, spec = getSpec(), next = await call("review");
-        if (id !== request || spec !== getSpec()) return;
+        const page = getPreview()?.page;
+        const id = ++request, spec = getSpec(), next = await call("review", { page });
+        if (id !== request || spec !== getSpec() || page !== getPreview()?.page) return;
         const nextSignature = JSON.stringify(next);
         snapshot = next;
         if (!preferencesLoaded) {
@@ -660,6 +690,16 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         }
         onSnapshot(next.changes ?? [], next.changeFingerprint, next.ruleCheck, next.pr);
         if (!force && nextSignature === signature) return;
+        const work = next.work;
+        $("auto-address").checked = !!work?.enabled;
+        $("auto-address").disabled = work?.owned === false;
+        const progress = $("review-progress");
+        progress.hidden = !work?.message;
+        progress.textContent = work?.message ?? "";
+        if (work?.pending) progress.append(" ", button("Cancel follow-up", async () => {
+            await call("followup-cancel", { id: work.pending });
+            await update(true);
+        }, "Stop checking comments and repairing outstanding changes."));
         $("rule-guidance").hidden = !snapshot.guidance && !snapshot.ruleError;
         $("rule-guidance-text").textContent = snapshot.ruleError ?? snapshot.guidance ?? "";
         prInfo(); renderBatches(); if (render(force)) signature = nextSignature;
@@ -821,6 +861,16 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         await loadRemote();
     }));
     $("address-all").addEventListener("click", run(() => address(true)));
+    $("auto-address").addEventListener("change", run(async () => {
+        const checkbox = $("auto-address");
+        checkbox.disabled = true;
+        try {
+            await call("auto-address", { enabled: checkbox.checked });
+        } finally {
+            checkbox.disabled = false;
+            await update(true);
+        }
+    }));
     $("address-selected").addEventListener("click", run(() => address(false)));
 
     return {
@@ -835,6 +885,10 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             card?.focus({ preventScroll: true });
             card?.scrollIntoView({ block: "nearest" });
         },
+        composing: () => composerAnchor?.page,
+        async stopWatching() {
+            if (snapshot?.work?.owned !== false) await call("auto-address", { enabled: false });
+        },
         hasUnsaved: () => !$("comment-composer").hidden && !!$("comment-body").value,
         clear() {
             closeSelectionMenu();
@@ -844,18 +898,23 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
             replyInputs.clear(); questionInputs.clear(); document.querySelector(".reply-review")?.remove();
             $("selection-comment").disabled = true;
         },
-        mount() {
+        mount(reader) {
+            frame = reader;
             const doc = frame.contentDocument;
             if (!doc || mountedDoc === doc) return;
             mountedDoc = doc;
+            selection = null;
             closeSelectionMenu();
-            doc.addEventListener("contextmenu", openSelectionMenu);
-            doc.addEventListener("pointerdown", () => closeSelectionMenu());
-            doc.addEventListener("selectionchange", noteSelection);
-            doc.addEventListener("mouseup", noteSelection);
-            doc.addEventListener("focusin", noteSelection);
-            doc.addEventListener("keydown", shortcut);
-            frame.contentWindow.addEventListener("scroll", () => { closeSelectionMenu(); paintMargin(); }, { passive: true });
+            if (!mounted.has(doc)) {
+                mounted.add(doc);
+                doc.addEventListener("contextmenu", openSelectionMenu);
+                doc.addEventListener("pointerdown", () => closeSelectionMenu());
+                doc.addEventListener("selectionchange", noteSelection);
+                doc.addEventListener("mouseup", noteSelection);
+                doc.addEventListener("focusin", noteSelection);
+                doc.addEventListener("keydown", shortcut);
+                frame.contentWindow.addEventListener("scroll", () => { closeSelectionMenu(); paintMargin(); }, { passive: true });
+            }
             resizeObserver?.disconnect();
             resizeObserver = new ResizeObserver(paintMargin);
             resizeObserver.observe(doc.documentElement);

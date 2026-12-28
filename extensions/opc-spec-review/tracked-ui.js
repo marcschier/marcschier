@@ -272,11 +272,11 @@ export function trackedUI({ $, api, run, element, button, notice, frame, diff, c
             }
             const github = plan.changes.some(change => change.thread?.startsWith("github:"));
             const custom = plan.changes.some(change => drafts.get(change.id)?.version === change.version);
-            const message = `Apply ${plan.changes.length} proposals locally, individual changes first, then complex ones. Continue past stale or conflicting proposals and leave their comments open. Resolve only comments whose changes were applied.${github ? ` This includes resolving eligible GitHub threads on PR #${plan.pr?.number ?? "?"}.` : ""} No replies are posted and no source is published.${custom ? " Apply all uses the original proposals, not your unapplied edits in the review window." : ""}`;
+            const message = `Apply ${plan.changes.length} proposals locally, individual changes first, then complex ones. Resolve their comments and ask Copilot to check other open local comments against the actual edits. For conflicts, automatically request and apply verified repairs within this approval.${github ? ` This includes resolving eligible GitHub threads on PR #${plan.pr?.number ?? "?"} for directly applied proposals only.` : ""} No replies are posted and no source is published.${custom ? " Apply all uses the original proposals, not your unapplied edits in the review window." : ""}`;
             if (!await confirmAction("Apply all changes and resolve their comments?", message, details) || spec !== getSpec()) return;
             notice("Applying reviewed changes...");
             const result = await api("changes-apply", { spec, token: plan.token, confirm: true });
-            const summary = `${result.applied.length} applied · ${result.resolved.length} comments resolved · ${result.remaining} changes still pending`;
+            const summary = `${result.applied.length} applied · ${result.resolved.length} comments resolved · ${result.remaining} changes still pending${result.message ? ` · ${result.message}` : ""}`;
             const errors = [...result.failed, ...result.resolutionErrors].map(item => item.error);
             try {
                 if (spec === getSpec() && result.applied.length) await rebuild();

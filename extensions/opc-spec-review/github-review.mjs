@@ -116,7 +116,8 @@ export class GitHubReview {
         for (const anchor of anchors) {
             const { file, line } = anchor;
             let reason;
-            if (!file || anchor.confidence !== "exact") reason = "This selection is not an exact authored Markdown range.";
+            if (!file || anchor.confidence !== "exact" || anchor.needsReanchor || anchor.currentQuote)
+                reason = "This selection is not an exact authored Markdown range.";
             else if (head.trim() !== pr.head || anchor.head !== pr.head) reason = "The selected revision differs from the open PR head. Re-anchor against the current PR head.";
             else if (anchor.endLine !== line) reason = "Multiline submission has not been enabled; re-anchor or use a conversation note.";
             else {

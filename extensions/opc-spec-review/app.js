@@ -11,7 +11,9 @@ const readerPositions = new Map();
 const frame = $("document");
 const baseDiffFrame = $("pr-base-document"), baseDiffToggle = $("pr-base-diff");
 const previewView = $("preview-view");
-let linkedPR, baseDiffPending = false, baseDiffBase, baseDiffRequest = 0;
+let linkedPR, baseDiffPending = false, baseDiffBase, baseDiffRequest = 0, diffPage;
+const activeReader = () => baseDiffFrame.hidden ? frame : baseDiffFrame;
+const activePage = () => baseDiffFrame.hidden ? renderedSpec === currentSpec && renderedPreview : diffPage;
 let inlineEdit;
 const darkMode = $("dark-mode");
 function applyTheme() {
@@ -87,10 +89,10 @@ function readerBlocks(owner, map) {
     return [...owner.querySelectorAll("h2,h3,h4,h5,h6,p,li,pre,table,figure")]
         .filter(node => !node.closest("nav,header") && ownerOf(node, map) === owner);
 }
-function captureReader() {
+function captureReader(frame = activeReader()) {
     const doc = frame.contentDocument, win = frame.contentWindow;
     if (frame.hidden || !renderedPreview || !doc?.body) return null;
-    const map = renderedPreview.map;
+    const map = frame === baseDiffFrame ? diffPage.map : renderedPreview.map;
     const blocks = [...doc.querySelectorAll("h2,h3,h4,h5,h6,p,li,pre,table,figure")]
         .filter(node => !node.closest("nav,header") && ownerOf(node, map) && node.getBoundingClientRect().bottom > 0);
     blocks.sort((a, b) => Math.abs(a.getBoundingClientRect().top) - Math.abs(b.getBoundingClientRect().top));
@@ -104,16 +106,17 @@ function captureReader() {
         toc: doc.querySelector(".toc")?.scrollTop ?? 0,
     };
 }
-function restoreReader(position) {
+function restoreReader(position, frame = activeReader()) {
     if (!position || !renderedPreview) return;
     const doc = frame.contentDocument, win = frame.contentWindow;
     let y = position.y;
-    const owners = Object.entries(renderedPreview.map)
+    const map = frame === baseDiffFrame ? diffPage.map : renderedPreview.map;
+    const owners = Object.entries(map)
         .filter(([, location]) => location.file === position.file)
         .map(([id]) => doc.getElementById(id))
         .filter(owner => owner && headingText(owner) === position.heading);
     if (owners.length === 1) {
-        const blocks = readerBlocks(owners[0], renderedPreview.map);
+        const blocks = readerBlocks(owners[0], map);
         const matches = blocks.filter(node => node.tagName === position.tag && node.textContent.trim() === position.text);
         const block = matches.length === 1 ? matches[0] : blocks[position.index];
         if (block) y = win.scrollY + block.getBoundingClientRect().top - position.offset;
@@ -122,6 +125,43 @@ function restoreReader(position) {
     const toc = doc.querySelector(".toc");
     if (toc) toc.scrollTop = position.toc;
     window.scrollTo({ left: position.outerX, top: position.outerY, behavior: "instant" });
+}
+const histories = new Map();
+function navigation() {
+    const key = JSON.stringify([currentSpec, baseDiffBase]);
+    if (!histories.has(key)) histories.set(key, { back: [], forward: [] });
+    return histories.get(key);
+}
+function updateNavigation() {
+    for (const direction of ["back", "forward"])
+        $(`reader-${direction}`).disabled = !activePage() || !navigation()[direction].length || busy || baseDiffPending;
+}
+for (const direction of ["back", "forward"]) {
+    $(`reader-${direction}`).addEventListener("click", () => {
+        const history = navigation(), position = captureReader();
+        if (!position || !history[direction].length) return;
+        history[direction === "back" ? "forward" : "back"].push(position);
+        restoreReader(history[direction].pop());
+        updateNavigation();
+    });
+}
+function followFragment(event, link) {
+    const href = link?.getAttribute("href");
+    if (!href?.startsWith("#")) return false;
+    event.preventDefault();
+    const doc = link.ownerDocument;
+    const id = decodeURIComponent(href.slice(1));
+    const target = id ? doc.getElementById(id) ?? doc.getElementsByName(id)[0] : doc.documentElement;
+    if (!target) { notice("This link has no destination in this document.", true); return true; }
+    const position = captureReader();
+    if (position) {
+        const history = navigation();
+        history.back.push(position);
+        history.forward.length = 0;
+    }
+    target.scrollIntoView({ block: "start", behavior: "instant" });
+    updateNavigation();
+    return true;
 }
 function notice(message, error = false) {
     const status = $("notice");
@@ -138,20 +178,22 @@ function notice(message, error = false) {
     }
 }
 function updateBaseDiffToggle() {
-    baseDiffToggle.disabled = busy || baseDiffPending || !!inlineEdit || !preview || !linkedPR;
+    updateNavigation();
+    baseDiffToggle.disabled = busy || baseDiffPending || !!inlineEdit || renderedSpec !== currentSpec || !linkedPR;
     baseDiffToggle.title = !linkedPR ? "Link a pull request to compare its base." :
-        "Compare this checkout, including uncommitted edits, with the PR base. This preview is read-only.";
+        "Compare this checkout with the PR base and comment on the redline.";
 }
 function exitBaseDiff() {
     ++baseDiffRequest;
     if (previewView.value === "base") previewView.value = "current";
     if (baseDiffFrame.hidden) return;
     baseDiffBase = undefined;
+    diffPage = undefined;
     baseDiffFrame.hidden = true;
     baseDiffFrame.removeAttribute("src");
-    frame.hidden = !preview;
-    document.body.classList.remove("viewing-pr-base");
-    review.redraw();
+    frame.hidden = renderedSpec !== currentSpec;
+    review.mount(frame);
+    updateNavigation();
 }
 function tab(name) {
     if (name === "tracked") { showTracked(); return; }
@@ -215,19 +257,23 @@ function confirmAction(title, text, details) {
     });
 }
 async function refresh() {
-    state = await api("status");
+    const spec = currentSpec;
+    const next = await api("status", { spec });
+    if (spec !== currentSpec) return;
+    state = next;
     $("repository").textContent = `${state.root} | ${state.branch}`;
     $("undo").disabled = !state.undoAvailable;
     $("diagnostics").textContent = state.lastBuild?.output ?? "No build run yet.";
     $("draft-count").textContent = state.requests.filter(item => pending.has(item.status)).length || "";
-    if (preview && !state.previews.includes(currentSpec)) {
+    if (preview && (!state.previews.includes(currentSpec) || state.fingerprint && preview.fingerprint !== state.fingerprint)) {
         preview = null;
-        exitBaseDiff();
         ruleCheck.repaint();
         tracked.clear();
-        $("preview-status").textContent = "Stale - rebuild before editing";
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     }
+    const stale = activePage() && state.fingerprint && activePage().fingerprint !== state.fingerprint;
+    $("source-changed").hidden = !stale;
+    if (stale) $("preview-status").textContent = "Source changed. You can still comment. Rebuild to edit.";
     updateBaseDiffToggle();
     const signature = JSON.stringify(state.requests);
     if (signature !== draftsSignature) { draftsSignature = signature; await renderDrafts(); }
@@ -241,7 +287,7 @@ async function build() {
     $("spec").disabled = true;
     notice("Rendering with the repository's pinned specification publisher...");
     try {
-        preview = await api("build", { spec: currentSpec });
+        preview = await api("build", { spec: currentSpec, composing: review.composing() });
         selected = null; $("source").value = ""; $("source").disabled = true;
         $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
         $("selection-meta").textContent = "Highlight rendered text or click a source pencil.";
@@ -254,7 +300,7 @@ async function build() {
             const loaded = () => { clearTimeout(timer); resolve(); };
             const timer = setTimeout(() => { frame.removeEventListener("load", loaded); reject(new Error("Preview page did not finish loading.")); }, 60000);
             frame.addEventListener("load", loaded, { once: true });
-            frame.src = `${base}render/${encodeURIComponent(currentSpec)}/index.html?v=${Date.now()}`;
+            frame.src = `${base}render/${encodeURIComponent(currentSpec)}/index.html?page=${preview.page}`;
         });
         $("preview-status").textContent = `Built ${new Date(preview.built).toLocaleTimeString()}`;
         await review.update(true);
@@ -274,7 +320,7 @@ function mapped(node) {
 }
 async function select(anchor, quote = "") {
     if (!preview) throw new Error("Rebuild the preview before editing.");
-    selected = await api("selection", { spec: currentSpec, anchor, quote });
+    selected = await api("selection", { spec: currentSpec, anchor, quote, fingerprint: preview.fingerprint });
     $("source").value = selected.original;
     $("source").disabled = selected.generated;
     $("selection-meta").textContent = `${selected.file}:${selected.line}${selected.endLine ? `-${selected.endLine}` : ""}${selected.generated ? " | GENERATED: edit its owning source, not rendered text." : ""}`;
@@ -293,7 +339,7 @@ async function editInPlace(anchor, range) {
     if (busy || inlineEdit || !baseDiffFrame.hidden || anchor.fingerprint !== preview?.fingerprint) return;
     const spec = currentSpec, snapshot = preview, original = range.startContainer;
     const start = range.startOffset, end = range.endOffset;
-    const selection = await api("selection", { spec, anchor: anchor.element, quote: anchor.quote });
+    const selection = await api("selection", { spec, anchor: anchor.element, quote: anchor.quote, fingerprint: anchor.fingerprint });
     if (busy || inlineEdit || preview !== snapshot || !baseDiffFrame.hidden || !original.isConnected ||
         original.data.slice(start, end) !== anchor.quote) throw new Error("The selection changed. Select the text again to edit it.");
     if (selection.generated || !selection.exact) throw new Error("This selection does not map to exact authored Markdown. Use Edit Markdown.");
@@ -379,7 +425,7 @@ frame.addEventListener("load", run(async () => {
             return;
         }
         const anchor = event.target.closest("a[href]");
-        if (anchor && !anchor.getAttribute("href").startsWith("#")) {
+        if (anchor && !followFragment(event, anchor)) {
             event.preventDefault();
             const href = anchor.getAttribute("href");
             if (/^https?:\/\//i.test(href)) {
@@ -401,7 +447,7 @@ frame.addEventListener("load", run(async () => {
             } else notice("This link leaves the specification. Open the corresponding specification using the selector.");
         }
     }));
-    review.mount();
+    review.mount(frame);
     tracked.clear();
     restoreReader(restorePosition);
     tracked.mount(doc);
@@ -412,11 +458,15 @@ frame.addEventListener("load", run(async () => {
 $("example-close").addEventListener("click", () => $("example-dialog").close());
 baseDiffFrame.addEventListener("load", () => {
     applyTheme();
-    baseDiffFrame.contentDocument?.addEventListener("click", event => {
+    if (!diffPage || baseDiffFrame.hidden) return;
+    const doc = baseDiffFrame.contentDocument;
+    diffPage.map = Object.fromEntries([...doc.querySelectorAll("[id]")].map(node => [node.id, { file: node.id }]));
+    review.mount(baseDiffFrame);
+    doc.addEventListener("click", run(event => {
         const link = event.target.closest("a[href]");
-        if (!link || link.getAttribute("href").startsWith("#")) return;
+        if (!link || followFragment(event, link)) return;
         event.preventDefault();
-    });
+    }));
 });
 previewView.addEventListener("change", run(async () => {
     if (previewView.value === "tracked") { exitBaseDiff(); tracked.show(true); return; }
@@ -429,15 +479,14 @@ previewView.addEventListener("change", run(async () => {
     updateBaseDiffToggle();
     try {
         notice("Rendering the PR base diff…");
-        const result = await api("base-diff", { spec: currentSpec });
+        const result = await api("base-diff", { spec: currentSpec, composing: review.composing() });
         if (request !== baseDiffRequest) return;
         baseDiffBase = result.base;
+        diffPage = { ...result, map: {}, files: {} };
         baseDiffFrame.src = result.url;
         baseDiffFrame.hidden = false;
         frame.hidden = true;
-        document.body.classList.add("viewing-pr-base");
-        review.redraw();
-        notice(`Read-only PR base diff · ${result.base.slice(0, 12)} → current checkout. Deletions are struck through; additions are underlined.`);
+        notice(`PR base diff · ${result.base.slice(0, 12)} → current checkout. Select text on either side to comment.`);
     } catch (error) {
         if (request === baseDiffRequest) { exitBaseDiff(); throw error; }
     } finally {
@@ -539,7 +588,8 @@ const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, c
     refresh: () => review.update(true), getSpec: () => currentSpec,
     ready: fingerprint => !!preview && renderedPreview === preview && preview.fingerprint === fingerprint });
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
-    getPreview: () => baseDiffFrame.hidden ? preview : null, getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
+    getPreview: activePage, canEdit: () => !!preview && preview === renderedPreview && baseDiffFrame.hidden,
+    getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
     beforeRender: tracked.clear, afterRender: () => { tracked.repaint(); ruleCheck.repaint(); },
     reviewChange: showTracked, openSource: async (anchor, ask) => {
         await select(anchor.element, anchor.quote);
@@ -588,6 +638,7 @@ $("build").addEventListener("click", run(async () => { await build(); await revi
 $("spec").addEventListener("change", run(async () => {
     if (inlineEdit) { $("spec").value = currentSpec; throw new Error("Save or cancel the inline edit before switching specifications."); }
     if (review.hasUnsaved()) { $("spec").value = currentSpec; throw new Error("Save or cancel the open comment before switching specifications."); }
+    await review.stopWatching();
     exitBaseDiff();
     previewView.value = "current";
     tracked.close();
