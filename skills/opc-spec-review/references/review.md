@@ -99,8 +99,9 @@ compare each with the composed numbering. In read-only review report impacts;
 with approval correct only allowed sources, generators and checks, then
 regenerate, and flag out-of-scope dependencies.
 
-For model questions, use `opcua-model-review` and reconcile its complete ledger
-with the publication findings. Load the base NodeSet whose version matches the
+For an opted-in model audit, reconcile the `opcua-model-review` ledger with
+the publication findings. When skipped, leave unaudited model claims explicit.
+Load the base NodeSet whose version matches the
 pinned dependency before confirming a missing inherited Mandatory member;
 without it, the finding remains a candidate. Static checks do not establish
 runtime behavior.

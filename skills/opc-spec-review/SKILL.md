@@ -4,23 +4,48 @@ license: MIT
 description: >
   Review publisher-composed OPC Foundation specifications in an OPCF-Members
   repository, selecting the whole repository or named specifications. Use for
-  editorial and technical review, cross-part contracts and reading order,
-  publication readiness, revision planning, approved fixes, information-removal
-  audits, or PR feedback. Review complete rendered editions and figures against
-  their source manifests, models and conformance definitions. A review alone is
-  read-only; implementation, publication and merging require authorization.
+  editorial and technical review, publication readiness, local-rubric style
+  sign-off, fresh-reader or rubber-duck comprehension review, revision planning,
+  approved fixes, information-removal audits or PR feedback. All modes use
+  opc-rule-review. Review alone is read-only.
 ---
 
 # OPC specification review
 
-Review the edition a reader receives, then connect each finding to its source
-and authority. A coherent Markdown chapter can still disagree with generated
-tables or another part's contract. Completion therefore requires coverage of
-the composed publication, not just a source-file search.
+## Select the workflow and run the common baseline
+
+Choose the mode from the request. If the user explicitly combines modes, share
+the same frozen inputs, permissions and rule evidence; report separate verdicts.
+
+| Request | Workflow after the baseline |
+|---|---|
+| Correctness, publication, cross-part contracts, planning, removal audits, fixes or PR feedback | Continue at **Establish the review contract** below. |
+| Formal sign-off against the target repository's own style rubric, including fixing or verifying prior findings | Use [style sign-off](references/signoff/review.md) only. Preserve its format policy, local style authority and independent verification. |
+| First-time reader, forward reading, rubber-duck dialogue, or iterative comprehension edits | Use [fresh-reader review](references/duck/review.md) only. Preserve role isolation and its source-only or source plus HTML choice. |
+
+Before the selected workflow, resolve `opc-rule-review` through the host's
+skill mechanism. Use its intake to establish one selection and model-audit
+choice. Freeze the original edition and dirty inputs before any edits. Run
+the baseline once per scope and input revision, initially without writing.
+Keep the ledger with the coordinator and editor. A model audit is optional;
+never infer approval from a request to review all specifications.
+
+For review+edit, let the selected mode's editor reconcile all confirmed
+rule findings with its own checks. Apply compatible editorial fixes only
+within the authorized scope, ask about meaning, model or policy changes, and
+repeat the baseline on the final inputs before reporting closure. Never treat
+an opt-in to inspect models as permission to edit them. Keep prior evidence
+out of fresh-reader prompts. If the baseline skill, authoritative file or
+evidence is missing, report incomplete rule coverage and continue independent
+checks. Keep a local style verdict distinct from overall readiness.
+
+The rest of this file applies to composed review. A coherent Markdown chapter
+can still disagree with generated tables or another part's contract. Review
+the edition a reader receives, then connect each finding to its source.
 
 ## Establish the review contract
 
-1. Discover the selected repository's instructions, manifests, include trees,
+1. Reuse the selected targets. Discover the repository's instructions, manifests, include trees,
    pinned publisher and CI workflows. Enumerate available specifications from
    the manifests. Ask the user to select the entire repository or named specs
    when their selection is missing or ambiguous; never infer a subset from the
@@ -111,7 +136,7 @@ sibling directories exist in an installed plugin.
 | Branch | Required companion |
 |---|---|
 | Implementer-guide writing only | `marc-writer`, `microsoft-writing-style` and `claudism-killer`, focused on developers |
-| Information-model or NodeSet conformance questions | `opcua-model-review`, with its rule and evidence ledger |
+| Opted-in model or NodeSet audit | `opcua-model-review`, with its separate rule and evidence ledger |
 | Creating or changing editable figures | `drawio-skill` |
 
 Verify availability before entering each branch. Stop that branch and ask for
@@ -144,10 +169,12 @@ retention destinations without writing in read-only mode.
 ## Review OPC UA models before prose
 
 Treat OPC UA information-model design and prose editing as separate tasks.
-Validate the model against OPC 10000-3 and OPC 11030 before drafting prose that
-describes it. Use `opcua-model-review` for model and NodeSet conformance, and
-record the evidence and its limits. A prose review or a tool result that does
-not cover the model is not model validation.
+When the user opts in, use `opcua-model-review` for model and NodeSet
+conformance against OPC 10000-3 and OPC 11030 before drafting model-dependent
+prose. Reuse the baseline's audit; do not launch a second one. If skipped,
+record the limitation and defer any correction that needs unverified model
+semantics. A prose review or a tool result that does not cover the model is
+not model validation.
 
 Use OPC UA Interfaces when multiple types share a contract. Preserve each
 declaration's `ModellingRule`, including `Optional`, unless the specification

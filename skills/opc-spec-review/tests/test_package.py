@@ -10,13 +10,40 @@ REPO = ROOT.parents[1]
 
 
 class PackageTests(unittest.TestCase):
+    def test_marketplace_resolves_all_and_only_current_skills(self):
+        catalog = json.loads((REPO / ".plugin" / "marketplace.json").read_text("utf-8"))
+        paths = set()
+        for entry in catalog["plugins"]:
+            source = REPO / entry["source"]
+            manifest = json.loads((source / ".plugin" / "plugin.json").read_text("utf-8"))
+            self.assertEqual(manifest, {k: v for k, v in entry.items() if k != "source"})
+            for skill in entry["skills"]:
+                definition = (source / skill / "SKILL.md").resolve()
+                self.assertNotIn(definition, paths)
+                self.assertIn(f"name: {entry['name']}\n", definition.read_text("utf-8").split("---", 2)[1])
+                paths.add(definition)
+        self.assertEqual(paths, set((REPO / "skills").glob("*/SKILL.md")))
+
+    def test_specialist_modes_keep_their_own_evidence_and_share_the_baseline(self):
+        skill = (ROOT / "SKILL.md").read_text("utf-8")
+        self.assertIn("resolve `opc-rule-review`", skill)
+        for mode in ("signoff", "duck"):
+            relative = f"references/{mode}/review.md"
+            self.assertIn(f"({relative})", skill)
+            self.assertIn("`opc-rule-review`", (ROOT / relative).read_text("utf-8"))
+        signoff = (ROOT / "references/signoff/review.md").read_text("utf-8")
+        for requirement in ("only style rubric", "fresh independent reader", "PASS WITH EXCEPTIONS",
+                            "NOT READY", "INCOMPLETE", "preservation ledger"):
+            self.assertIn(requirement, signoff)
+        self.assertTrue((ROOT / "tests/signoff-acceptance.md").is_file())
+
     def test_marketplace_entry_matches_plugin_manifest(self):
         marketplace = json.loads(
             (REPO / ".plugin" / "marketplace.json").read_text(encoding="utf-8")
         )
         names = [entry["name"] for entry in marketplace["plugins"]]
         self.assertEqual(len(names), len(set(names)))
-        for name in ("opc-spec-review", "claudism-killer", "opc-ua-writing-style"):
+        for name in ("opc-spec-review", "opc-rule-review", "claudism-killer", "opc-ua-writing-style"):
             entry = next(row for row in marketplace["plugins"] if row["name"] == name)
             source = REPO.joinpath(*PurePosixPath(entry["source"]).parts)
             manifest = json.loads(
@@ -44,8 +71,9 @@ class PackageTests(unittest.TestCase):
         )[0]
         for requirement in (
             "separate tasks",
-            "Validate the model against OPC 10000-3 and OPC 11030 before drafting",
-            "Use `opcua-model-review` for model and NodeSet conformance",
+            "When the user opts in, use `opcua-model-review` for model and NodeSet conformance",
+            "OPC 10000-3 and OPC 11030 before drafting",
+            "If skipped, record the limitation",
             "Preserve each declaration's `ModellingRule`, including `Optional`",
             "A `QualifiedName` contains a `NamespaceIndex` and a String `Name`",
             "server's `NamespaceArray`",
@@ -257,7 +285,7 @@ class PackageTests(unittest.TestCase):
         names = {entry["name"] for entry in marketplace["plugins"]}
         companions = {
             "marc-writer", "claudism-killer",
-            "microsoft-writing-style", "opcua-model-review",
+            "microsoft-writing-style", "opcua-model-review", "opc-rule-review",
         }
         self.assertTrue(companions <= names)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

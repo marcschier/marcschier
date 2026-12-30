@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { check, contained, digest } from "./workspace.mjs";
+import { check, contained, digest } from "./rule-files.mjs";
 import { lines } from "./rules.mjs";
 
 // Split at Markdown headings, not headings inside examples. Bound long clauses and data files
@@ -68,7 +68,8 @@ export async function inventory(ws, spec, preview, registry) {
     for (const [file, source] of sources) {
         const { sections: parts, rows } = sectionsFor(file, source);
         files.push({ file, lines: rows.length, editable: /\.md$/i.test(file) && file !== "source/agreement-of-use.md" &&
-            Object.hasOwn(preview.files, file) && Object.values(preview.map).some(location => !location.generated && location.file === file) });
+            (preview.authored?.has(file) ?? (Object.hasOwn(preview.files, file) &&
+                Object.values(preview.map).some(location => !location.generated && location.file === file))) });
         for (const part of parts) {
             part.id = `s${sections.length + 1}`;
             sections.push(part);

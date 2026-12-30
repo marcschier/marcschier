@@ -1,5 +1,4 @@
-from pathlib import Path, PurePosixPath
-import json
+from pathlib import Path
 import re
 import unittest
 from urllib.parse import unquote
@@ -10,36 +9,23 @@ REPO = ROOT.parents[1]
 
 
 def prose(path):
-    return " ".join((ROOT / path).read_text(encoding="utf-8").split())
+    file = ROOT / "references" / "duck" / path
+    return " ".join(file.read_text(encoding="utf-8").split())
 
 
 class PackageTests(unittest.TestCase):
-    def test_marketplace_entry_and_discoverable_skill(self):
-        catalog = json.loads(
-            (REPO / ".plugin" / "marketplace.json").read_text(encoding="utf-8")
-        )
-        entries = [
-            item for item in catalog["plugins"]
-            if item["name"] == "opc-spec-duck-review"
-        ]
-        self.assertEqual(1, len(entries))
-        entry = entries[0]
-        self.assertEqual(ROOT, REPO.joinpath(*PurePosixPath(entry["source"]).parts))
-        manifest = json.loads(
-            (ROOT / ".plugin" / "plugin.json").read_text(encoding="utf-8")
-        )
-        self.assertEqual(manifest, {k: v for k, v in entry.items() if k != "source"})
-        self.assertEqual(["./"], manifest["skills"])
-        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+    def test_discoverable_review_mode(self):
         text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(text.startswith("---\n"))
         frontmatter = text.split("---", 2)[1]
-        self.assertRegex(frontmatter, r"(?m)^name: opc-spec-duck-review$")
-        self.assertIn("rubber-duck dialogue", frontmatter)
+        self.assertRegex(frontmatter, r"(?m)^name: opc-spec-review$")
+        self.assertIn("rubber-duck", frontmatter)
+        self.assertIn("(references/duck/review.md)", text)
+        self.assertIn("`opc-rule-review`", prose("review.md"))
         self.assertNotIn("disable-model-invocation: true", frontmatter)
 
     def test_scope_and_write_permissions_are_separate(self):
-        text = prose("SKILL.md").split("## 1. Agree the scope", 1)[1].split(
+        text = prose("review.md").split("## 1. Agree the scope", 1)[1].split(
             "## 2.", 1
         )[0]
         for rule in (
@@ -54,8 +40,8 @@ class PackageTests(unittest.TestCase):
                 self.assertIn(rule, text)
 
     def test_agents_and_domain_knowledge_are_isolated(self):
-        skill = prose("SKILL.md")
-        reader = prose("references/roles.md").split("## Reader", 1)[1].split(
+        skill = prose("review.md")
+        reader = prose("roles.md").split("## Reader", 1)[1].split(
             "## Editor", 1
         )[0]
         for rule in (
@@ -82,7 +68,7 @@ class PackageTests(unittest.TestCase):
                 self.assertIn(rule, reader)
 
     def test_forward_reading_has_exhaustive_located_judgments(self):
-        reader = prose("references/roles.md").split("## Reader", 1)[1].split(
+        reader = prose("roles.md").split("## Reader", 1)[1].split(
             "## Editor", 1
         )[0]
         for rule in (
@@ -107,8 +93,8 @@ class PackageTests(unittest.TestCase):
                 self.assertIn(rule, reader)
 
     def test_editor_companions_and_first_pass_obligations(self):
-        editor = prose("references/roles.md").split("## Editor", 1)[1]
-        skill = prose("SKILL.md")
+        editor = prose("roles.md").split("## Editor", 1)[1]
+        skill = prose("review.md")
         for rule in (
             "integrated prose guidance, concise structure and final",
             "information-preservation audit from the resolved `opc-spec-review` package",
@@ -125,8 +111,8 @@ class PackageTests(unittest.TestCase):
         self.assertIn("recommendations, not unapplied changes", skill)
 
     def test_optional_style_routes_only_to_editor(self):
-        skill = prose("SKILL.md")
-        reader, editor = prose("references/roles.md").split("## Reader", 1)[1].split(
+        skill = prose("review.md")
+        reader, editor = prose("roles.md").split("## Reader", 1)[1].split(
             "## Editor", 1
         )
         self.assertIn("pass it only to the editor, not to readers", skill)
@@ -139,10 +125,10 @@ class PackageTests(unittest.TestCase):
         self.assertIn("## Optional editing companion", policy)
 
     def test_integrated_style_authority_is_required_for_both_isolated_roles(self):
-        skill = prose("SKILL.md")
-        roles = prose("references/roles.md")
+        skill = prose("review.md")
+        roles = prose("roles.md")
         for rule in (
-            "Resolve `opc-spec-review` through the host's skill mechanism",
+            "Read this package's",
             "do not assume installed sibling directories",
             "`references/specification-style.md`, `references/templates.md`",
             "Both agents independently read the complete prose guidance",
@@ -178,8 +164,8 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("style-overrides", skill + roles)
 
     def test_guide_workflow_preserves_specification_reader_isolation(self):
-        skill = prose("SKILL.md")
-        roles = prose("references/roles.md")
+        skill = prose("review.md")
+        roles = prose("roles.md")
         reader, editor = roles.split("## Reader", 1)[1].split("## Editor", 1)
         for requirement in (
             "`references/implementer-guide.md`",
@@ -199,11 +185,11 @@ class PackageTests(unittest.TestCase):
             "Companion guide", "Guide reader isolation",
             "Guide branch blocked", "Guide final audit",
         ):
-            self.assertIn(f"| {name} |", prose("tests/acceptance.md"))
+            self.assertIn(f"| {name} |", prose("../../tests/duck-acceptance.md"))
 
     def test_informative_context_choice_preserves_reader_flow_and_normative_force(self):
-        skill = prose("SKILL.md")
-        reader, editor = prose("references/roles.md").split(
+        skill = prose("review.md")
+        reader, editor = prose("roles.md").split(
             "## Reader", 1
         )[1].split("## Editor", 1)
         for requirement in (
@@ -226,10 +212,10 @@ class PackageTests(unittest.TestCase):
             "Informative subsection decision", "Informative reader flow",
             "Informative publisher conflict",
         ):
-            self.assertIn(f"| {name} |", prose("tests/acceptance.md"))
+            self.assertIn(f"| {name} |", prose("../../tests/duck-acceptance.md"))
 
     def test_fresh_pass_challenges_and_closure(self):
-        text = prose("SKILL.md").split("## 5. Repeat with a fresh reader", 1)[1]
+        text = prose("review.md").split("## 5. Repeat with a fresh reader", 1)[1]
         for rule in (
             "new first-time reader agent",
             "withhold that history from the new reader",
@@ -248,7 +234,7 @@ class PackageTests(unittest.TestCase):
                 self.assertIn(rule, text)
 
     def test_final_audit_uses_shared_guidance_without_leaking_reader_history(self):
-        skill = prose("SKILL.md")
+        skill = prose("review.md")
         audit = skill.split("## 6. Final information-preservation audit", 1)[1].split(
             "## 7. Deliver the result", 1
         )[0]
@@ -272,11 +258,11 @@ class PackageTests(unittest.TestCase):
         shared = (REPO / "skills" / "opc-spec-review" / "references" /
                   "revisions.md").read_text(encoding="utf-8")
         self.assertIn("## Final information-preservation audit", shared)
-        editor = prose("references/roles.md").split("## Editor", 1)[1]
+        editor = prose("roles.md").split("## Editor", 1)[1]
         self.assertIn("mandatory final information-preservation audit", editor)
         self.assertIn("Keep baseline and audit history out of fresh-reader prompts", editor)
         self.assertIn("| Preservation | Baseline and final revisions or hashes", skill)
-        scenarios = prose("tests/acceptance.md")
+        scenarios = prose("../../tests/duck-acceptance.md")
         for scenario in (
             "Final audit after agreement", "Final audit isolation and correction",
             "Missing final audit evidence", "Findings-only final audit",
@@ -291,7 +277,7 @@ class PackageTests(unittest.TestCase):
                 relative = unquote(target.split("#", 1)[0])
                 with self.subTest(path=path, target=target):
                     self.assertTrue((path.parent / relative).exists())
-        scenarios = prose("tests/acceptance.md")
+        scenarios = prose("../../tests/duck-acceptance.md")
         for scenario in (
             "Non-OPC prerequisite",
             "Prior OPC UA part",

@@ -41,8 +41,8 @@ information-preservation safeguards, to each specification rewrite.
 For companion guide work, apply the
 [implementer guide workflow](implementer-guide.md); its writing companions
 apply only to that document, not specification prose or review reports.
-Use `drawio-skill` for editable figure work and `opcua-model-review` for model
-conformance. Recheck that editorial substitutions preserve the actual actor,
+Use `drawio-skill` for editable figure work. Reuse the `opcua-model-review`
+ledger only when the user opted into that audit. Recheck that editorial substitutions preserve the actual actor,
 action and evidence level.
 
 Check free space before a large write or generation. After a failed write, list

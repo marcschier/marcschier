@@ -1,4 +1,4 @@
-# Reader and editor instructions
+# Comprehension mode: reader and editor instructions
 
 The coordinator supplies each agent only its own role section and the agreed
 contract. It also supplies the shared evidence rules from the main skill.

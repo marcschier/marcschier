@@ -1,4 +1,4 @@
-# Comprehension review acceptance scenarios
+# Comprehension mode acceptance scenarios
 
 Use synthetic specifications and authorized scratch output. Record actual
 agent transcripts, per-unit ledgers, tool use, and diffs when executing these

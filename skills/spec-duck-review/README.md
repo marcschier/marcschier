@@ -1,7 +1,7 @@
 # Specification comprehension review
 
-`spec-duck-review` applies the forward-reading workflow of
-`opc-spec-duck-review` to specifications outside OPC UA. An independent reader
+`spec-duck-review` reviews specifications outside OPC UA. For OPC UA, use the
+fresh-reader mode of `opc-spec-review`. An independent reader
 judges every sentence and other content unit in order. An editor researches
 the intended meaning and makes authorized changes. A fresh reader checks the
 revised edition without seeing earlier findings.

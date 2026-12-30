@@ -1,7 +1,8 @@
 # OPC UA specification prose guidance
 
-This reference is the prose-style authority for `opc-spec-review` and its
-comprehension-review companion. It is part of this package; a separate style
+This reference is the prose-style authority for the composed and comprehension
+modes of `opc-spec-review`. Formal sign-off uses its specified local rubric.
+This guidance is part of this package; a separate style
 skill cannot replace it. It governs specification prose, not technical
 decisions, Markdown dialect, table-renderer behavior or publisher-owned
 presentation. Applicable normative sources and approved working-group

@@ -72,8 +72,7 @@ export function parseRules(text) {
     return { source, groups, rules, links };
 }
 
-export async function readRules(root) {
-    const target = path.join(root, rulesFile);
+export async function readRules(root, target = path.join(root, rulesFile)) {
     let stat;
     try { stat = await lstat(target); }
     catch (error) { if (error.code !== "ENOENT") throw error; }

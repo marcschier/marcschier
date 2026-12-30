@@ -1,24 +1,16 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile, writeFile, readdir, realpath, mkdir, mkdtemp, rename, unlink, open, lstat, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ReviewDesk } from "./review.mjs";
 import { readRules, rulesFile } from "./rules.mjs";
+import { check, contained, digest, fingerprintInputs, hashInputs } from "./rule-files.mjs";
+export { check, contained, digest };
 
 const exec = promisify(execFile);
 export const home = path.dirname(fileURLToPath(import.meta.url));
-export const digest = text => createHash("sha256").update(text).digest("hex");
-export function check(condition, message) { if (!condition) throw new Error(message); }
-export async function contained(root, relative) {
-    check(typeof relative === "string" && relative.length > 0 && !path.isAbsolute(relative) && !relative.includes("\0"), "Invalid relative path.");
-    const base = await realpath(root);
-    const target = await realpath(path.resolve(base, relative));
-    const rel = path.relative(base, target);
-    check(rel && !rel.startsWith("..") && !path.isAbsolute(rel), "Path escapes the permitted directory.");
-    return target;
-}
 export function sourceRange(text, line, endLine) {
     const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
     check(Number.isInteger(line) && Number.isInteger(endLine) && line >= 1 && endLine >= line && endLine <= lines.length, "Invalid source-map range.");
@@ -256,40 +248,9 @@ export class ReviewWorkspace {
         return file === rulesFile ? (await readRules(this.root)).text : this.source(file);
     }
     async fingerprintInputs(specName, displayCache) {
-        const entries = new Map();
-        // Only the reader's change indicator may reuse a digest. Edit checks always read the bytes.
-        const add = async (relative, file) => {
-            if (!displayCache) { entries.set(relative, digest(await readFile(file))); return; }
-            const { size, mtimeMs, ctimeMs, ino } = await lstat(file);
-            const stamp = `${size}:${mtimeMs}:${ctimeMs}:${ino}`;
-            let entry = displayCache.get(relative);
-            if (entry?.stamp !== stamp) {
-                entry = { stamp, hash: digest(await readFile(file)) };
-                displayCache.set(relative, entry);
-            }
-            entries.set(relative, entry.hash);
-        };
-        const visit = async (directory, prefix) => {
-            for (const entry of await readdir(directory, { withFileTypes: true })) {
-                check(!entry.isSymbolicLink(), `Preview input cannot be a symbolic link: ${entry.name}`);
-                const relative = `${prefix}/${entry.name}`;
-                if (entry.isDirectory()) await visit(path.join(directory, entry.name), relative);
-                else if (entry.isFile()) await add(relative, path.join(directory, entry.name));
-            }
-        };
-        await visit(path.join(this.root, "source", specName), `source/${specName}`);
-        for (const entry of await readdir(path.join(this.root, "source"), { withFileTypes: true })) {
-            if (entry.isFile()) await add(`source/${entry.name}`, path.join(this.root, "source", entry.name));
-        }
-        for (const directory of ["model", ".config"]) {
-            try { await visit(path.join(this.root, directory), directory); }
-            catch (error) { if (error.code !== "ENOENT") throw error; }
-        }
-        return entries;
+        return fingerprintInputs(this.root, specName, displayCache);
     }
-    hashInputs(entries) {
-        return digest([...entries].map(([file, hash]) => `${file}:${hash}`).sort().join("\n"));
-    }
+    hashInputs(entries) { return hashInputs(entries); }
     async fingerprint(specName) { return this.hashInputs(await this.fingerprintInputs(specName)); }
     async fingerprintChanges(spec, writes) {
         // Predict the new fingerprint from verified file hashes, not from a later scan that could include external edits.

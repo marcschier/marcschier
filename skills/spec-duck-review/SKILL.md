@@ -13,7 +13,7 @@ Test what the specification teaches in reading order. An independent reader
 reports what the text lets them understand. An expert editor researches the
 intended meaning and makes authorized corrections. Comprehension acceptance
 does not establish technical conformance, publication approval, or runtime
-behavior. Use `opc-spec-duck-review` for OPC UA specifications.
+behavior. For OPC UA specifications use the fresh-reader mode of `opc-spec-review`.
 
 ## 1. Agree the review contract
 

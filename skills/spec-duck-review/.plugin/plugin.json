@@ -1,6 +1,6 @@
 {
   "name": "spec-duck-review",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Review non-OPC UA specifications with independent forward-reading and expert editing agents, using user-defined audience prerequisites and explicit coverage.",
   "author": {
     "name": "Marc Schier",

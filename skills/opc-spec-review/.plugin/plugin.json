@@ -1,7 +1,7 @@
 {
   "name": "opc-spec-review",
-  "version": "1.6.0",
-  "description": "Review composed OPC Foundation specifications, plan revisions and verify approved fixes with explicit coverage and publication evidence.",
+  "version": "2.0.0",
+  "description": "Review OPC specifications using opc-rule-review, with composed publication, fresh-reader comprehension and formal style sign-off modes.",
   "author": {
     "name": "Marc Schier",
     "url": "https://github.com/marcschier"
@@ -15,6 +15,9 @@
     "specification-review",
     "publication",
     "editorial-review",
+    "rubber-duck",
+    "sign-off",
+    "opc-rule-review",
     "conformance",
     "revision-planning"
   ],

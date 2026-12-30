@@ -19,12 +19,13 @@ This repository is also a Copilot CLI plugin marketplace.
 | Skill | Purpose |
 |---|---|
 | [copilot-sessions](skills/copilot-sessions) | Select, reopen, clean up, and transfer local Copilot CLI sessions on Windows |
+| [claudism-killer](skills/claudism-killer) | Remove stock AI phrasing while preserving the author's voice and facts |
+| [marc-writer](skills/marc-writer) | Write technical documents in Marc Schier's voice |
 | [microsoft-writing-style](skills/microsoft-writing-style) | Apply Microsoft Writing Style Guide wording to developer content, reference documentation, and specifications |
 | [OPC UA writing style](skills/opc-ua-writing-style) | Match the prose, paragraph rhythm, and punctuation of published OPC UA companion specifications |
 | [OPC UA Model Review](skills/opcua-model-review) | Audit companion NodeSets and documents against numbered Part 3 rules and modelling best practices |
-| [OPC specification review](skills/opc-spec-review) | Review composed editions across selected specs, plan revisions and verify approved fixes |
-| [OPC specification style sign-off](skills/opc-spec-style-signoff) | Audit a frozen edition against the local rubric and independently verify approved fixes in fresh renders |
-| [OPC specification comprehension review](skills/opc-spec-duck-review) | Iterate between an independent OPC UA reader and expert editor, with fresh passes over every sentence |
+| [OPC rule review](skills/opc-rule-review) | Check numbered rules against one, several or all specifications, fix authorized editorial issues and optionally audit models |
+| [OPC specification review](skills/opc-spec-review) | Use the rule baseline for composed review, formal style sign-off or fresh-reader comprehension review |
 | [Specification comprehension review](skills/spec-duck-review) | Review non-OPC UA specifications sentence by sentence with a fresh reader, an editor, and user-defined prerequisites |
 | [xregistry-writing](skills/xregistry-writing) | Write specifications and Primers in the style of upstream xregistry/spec |
 
@@ -36,17 +37,21 @@ Register the marketplace once, then install the plugins you want:
 copilot plugin marketplace add marcschier/marcschier
 copilot plugin install sloptrim-large@marcschier
 copilot plugin install copilot-sessions@marcschier
+copilot plugin install claudism-killer@marcschier
+copilot plugin install marc-writer@marcschier
 copilot plugin install microsoft-writing-style@marcschier
 copilot plugin install opc-ua-writing-style@marcschier
 copilot plugin install opcua-model-review@marcschier
+copilot plugin install opc-rule-review@marcschier
 copilot plugin install opc-spec-review@marcschier
-copilot plugin install opc-spec-style-signoff@marcschier
-copilot plugin install opc-spec-duck-review@marcschier
 copilot plugin install spec-duck-review@marcschier
 copilot plugin install xregistry-writing@marcschier
 ```
 
-Each skill's README also covers installation as a bare skill from a local clone.
+Install `opc-rule-review` alongside `opc-spec-review`. See the
+[mode migration guide](skills/opc-spec-review#choosing-a-mode) for the former
+standalone OPC sign-off and comprehension plugins. Each skill's README also
+covers installation as a bare skill from a local clone.
 
 ---
 

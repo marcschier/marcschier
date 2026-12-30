@@ -1,32 +1,19 @@
----
-name: opc-spec-duck-review
-license: MIT
-description: >
-  Review OPC UA specifications through a rubber-duck dialogue between an
-  independent first-time reader and an expert editor. Use for
-  sentence-by-sentence forward reading or iterative reader/editor
-  rewrites. Select source-only or source plus published HTML. Unlike
-  opc-spec-review's correctness and style audit, this workflow tests what an
-  OPC UA expert can understand without prior knowledge of the target domain.
----
-
 # OPC specification comprehension review
 
 Use separate reader and editor agents. The first-time reader discovers what
 the document actually teaches; the editor understands its technology and
 makes authorized corrections.
 
-This complements `opc-spec-review`; it does not replace its correctness,
-information-model, or publication audit. Comprehension agreement is not
+This is the fresh-reader mode of `opc-spec-review`. Comprehension agreement is not
 certification, standards approval, or evidence of runtime behavior.
 
 ## 1. Agree the scope
 
-Before reading the specification, discover its manifests and ask the user which
-specifications to review: all in the repository, a named subset, or one.
-Then ask whether to review only each specification's source folder or also its
-Publisher-rendered HTML. Ask one question at a time, showing discovered names.
-Confirm the selection even when the invocation suggests a scope.
+Reuse the scope from the [review entry point](../../SKILL.md). For an
+unspecified scope ask the user which specifications to review: all in the
+repository, a named subset, or one. Ask whether to review only each
+specification's source folder or also its Publisher-rendered HTML if not
+specified. Ask one question at a time, showing discovered names.
 
 Record whether the user authorizes source fixes or wants findings only. A
 request for review alone authorizes no edits. Identify each spec's prerequisite
@@ -53,8 +40,12 @@ explicit. An unavailable artifact is a gap, not an implicit exclusion.
 
 ## 2. Establish independent roles and evidence
 
-Resolve `opc-spec-review` through the host's skill mechanism and read its
-packaged `references/specification-style.md`, `references/templates.md` and
+The coordinator reuses the shared `opc-rule-review` baseline on the frozen
+edition. Give the ledger and any model evidence to the editor only, never
+to a first-time reader. The editor handles verified corrections alongside
+reader findings. Recheck the final edition against the same rules.
+
+Read this package's `references/specification-style.md`, `references/templates.md` and
 the final information-preservation audit in `references/revisions.md`; do not
 assume installed sibling directories. Both agents independently read the
 complete prose guidance, including examples and safeguards, and the concise
@@ -86,7 +77,7 @@ read those subsections as part of the current edition without using the
 developer guide. Keep normative obligations normative, not reclassified as
 informative by an editorial move.
 
-Read [the role instructions](references/roles.md) before dispatching agents.
+Read [the role instructions](roles.md) before dispatching agents.
 Send the reader its role instructions, agreed scope, current source and HTML
 locations/hashes, agreed prerequisites (including any permitted preceding
 parts), and the integrated prose guidance only. Send the editor its role
@@ -197,9 +188,7 @@ The editor applies the integrated prose guidance to every specification
 rewrite; missing guidance blocks that branch.
 
 Before the first authorized specification prose edit, follow the "Optional
-editing companion" section of the resolved prose guidance. If an older
-review package lacks that section, continue with the integrated guidance
-and report that the optional pass requires an updated `opc-spec-review`.
+editing companion" section of the resolved prose guidance.
 Record the user's choice once and pass it only to the editor, not to readers.
 
 In the first full pass, the editor accepts the reader's requests for clearer
@@ -273,8 +262,8 @@ outcomes; guide-only content cannot repair missing specification facts.
 
 Before reporting completion, the editor and coordinator must read and apply
 `references/revisions.md` section "Final information-preservation audit" from
-the host-resolved `opc-spec-review` package. Resolve that reference through the
-host, not an assumed sibling directory. If the reference is unavailable or
+the host-resolved `opc-spec-review` package. Read [the shared procedure](../revisions.md#final-information-preservation-audit)
+from this package, not an assumed sibling directory. If the reference is unavailable or
 lacks that section, report the missing dependency and withhold completion.
 
 Perform this audit after the final draft or rewrite and last authorized

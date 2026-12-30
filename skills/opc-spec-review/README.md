@@ -4,7 +4,16 @@ Review an entire OPCF-Members specification repository or a named subset using
 the editions its publisher composes. The skill connects clause-by-clause review
 and figure inspection to source manifests, technical contracts and publication
 dependencies. It supports read-only review, revision planning, approved fixes,
-information-removal audits and PR feedback.
+information-removal audits and PR feedback. The same entry point now supports
+[fresh-reader review](references/duck/review.md) and
+[formal style sign-off](references/signoff/review.md).
+
+Every mode starts with `opc-rule-review`. Choose one spec, several named
+specs or all. The baseline asks once whether to skip model review, audit the
+selected specs' models or audit every repository model. The default is skip.
+Missing rule evidence stays visible even when another check succeeds.
+Review and fix requests allow safe editorial changes and rechecks; the editor
+asks before changing policy, normative meaning or model contracts.
 
 Repository instructions supply the build and validation commands. The skill
 does not assume that every repository uses the same tool version or gates.
@@ -18,14 +27,15 @@ Passing checks do not replace this audit.
 
 ## Install
 
-Register the marketplace and install the review skill:
+Register the marketplace and install both the baseline (Node 22+) and review skill:
 
 ```powershell
 copilot plugin marketplace add marcschier/marcschier
+copilot plugin install opc-rule-review@marcschier
 copilot plugin install opc-spec-review@marcschier
 ```
 
-For model or NodeSet conformance questions, also install:
+For the optional model or NodeSet audit, also install:
 
 ```powershell
 copilot plugin install opcua-model-review@marcschier
@@ -47,15 +57,30 @@ availability before entering the relevant branch.
 From a local clone, register the bare skill with:
 
 ```powershell
+copilot skill add .\skills\opc-rule-review
 copilot skill add .\skills\opc-spec-review
 ```
 
 Install branch-specific companions separately even when using a bare skill.
 
+## Choosing a mode
+
+| Former plugin | Request using `opc-spec-review` |
+|---|---|
+| `opc-spec-duck-review` | "Run a fresh-reader comprehension review of Part-A and Part-B, source and HTML." |
+| `opc-spec-style-signoff` | "Run a read-only style sign-off of Part-D against the repository rubric." |
+
+Install the replacement packages before uninstalling those two retired plugins.
+Fresh-reader review keeps the same expert editor across independent reading
+passes and isolates the reader from model and prior review findings. Sign-off
+uses a frozen edition and its local rubric, verifies fixes independently and
+records exceptions and decisions. Neither mode implies the other. For a
+numbered-rule check alone, invoke `opc-rule-review` directly.
+
 ### Specification prose and structure
 
 The packaged [prose guidance](references/specification-style.md) is the
-specification-writing authority for this skill. It incorporates numbered
+specification-writing authority for composed and fresh-reader review. It incorporates numbered
 prose rules, an example for every rule, and the information-preservation
 safeguards. It does not replace technical authorities or the target
 repository's authoring contract and pinned Publisher.
@@ -150,6 +175,7 @@ Refresh the catalog and installed plugins with:
 
 ```powershell
 copilot plugin marketplace update marcschier
+copilot plugin update opc-rule-review@marcschier
 copilot plugin update opc-spec-review@marcschier
 ```
 
