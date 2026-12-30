@@ -133,6 +133,7 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                         break;
                     }
                     case "api/rule-check-start": result = await workspace.review.ruleCheck.start(input.spec, instanceId); break;
+                    case "api/rule-check-coverage": result = workspace.review.ruleCheck.coverage(input.spec, input.id, input.rule); break;
                     case "api/rule-check-clear": result = await workspace.review.ruleCheck.clear(input.spec); break;
                     case "api/rule-check-fix": result = await workspace.review.ruleCheck.fix(input.spec, input.id); break;
                     case "api/review-refresh": result = await workspace.review.refresh(input.spec); break;
@@ -211,6 +212,7 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
         url: `${origin}${prefix}?spec=${encodeURIComponent(spec)}`,
         close: async () => {
             closed = true;
+            await workspace.review.ruleCheck.close(instanceId);
             await workspace.review.work.close(instanceId);
             await new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
             await removeComparison(comparison);

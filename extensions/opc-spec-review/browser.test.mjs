@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { ReviewWorkspace, digest } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
+import { fixtureReport } from "./rule-check-fixture.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn, timeout = 15000) {
@@ -236,11 +237,16 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await evaluate("document.querySelector('[data-tab=rule-check]').click()");
         await click("rule-check-start");
         await until(() => ruleCheck.runs.has(spec));
-        const { id } = ruleCheck.runs.get(spec);
-        await ruleCheck.report({ id, coverage: [{ file, first: 3, last: 3 }], findings: [
-            { file, first: 3, last: 3, rule: "RULE-001", original: "requirement", replacement: "obligation",
+        const review = ruleCheck.runs.get(spec);
+        await until(() => evaluate("document.getElementById('rule-check-status').textContent.includes('By rule')"));
+        assert.equal(await evaluate("document.getElementById('rule-check-fix').disabled"), true);
+        const examples = [
+            { file, first: 3, last: 3, rule: "RULE-001", original: "Paragraph 0 explains a requirement.", quote: "requirement",
+                replacement: "Paragraph 0 explains an obligation.",
                 impact: "Name the obligation.", verification: "Checked the owning clause; the trigger and failure result are unchanged." },
-        ] });
+        ];
+        while (review.state === "running")
+            await ruleCheck.report(fixtureReport(ruleCheck.read(review.id, review.batch), examples));
         const range = `${win}.CSS.highlights.get('rule-violations')`;
         await until(() => evaluate(`${range}?.size === 1`));
         assert.equal(await evaluate(`${range}.values().next().value.toString()`), "requirement");
@@ -253,10 +259,13 @@ test("rendered comments, reader position, and question-to-edit flow work through
             return tooltip.hidden ? null : tooltip.textContent;
         })()`);
         assert.equal(tip, "RULE-001 · Name the obligation");
+        await evaluate("document.querySelector('#rule-findings details').open = true");
+        await until(() => evaluate("document.querySelector('#rule-findings details').textContent.includes('Whole publication')"));
+        assert.match(await evaluate("document.querySelector('#rule-findings details').textContent"), /By section: Violation/);
         await click("rule-check-fix");
         await until(() => evaluate("document.getElementById('tracked-dialog').open"));
         const [proposal] = workspace.review.snapshot(spec).changes;
-        assert.equal(proposal.edits[0].replacement, "obligation");
+        assert.equal(proposal.edits[0].replacement, "Paragraph 0 explains an obligation.");
         await closeReview();
         await evaluate("document.querySelector('[data-tab=rule-check]').click()");
         await click("rule-check-clear");

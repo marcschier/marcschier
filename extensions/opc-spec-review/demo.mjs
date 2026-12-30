@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { ReviewWorkspace } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
+import { fixtureReport } from "./rule-check-fixture.mjs";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-demo-"));
 const spec = "Demo", file = "source/Demo/spec.md";
@@ -49,19 +50,21 @@ try {
         return "Rendered synthetic demo.";
     };
     const workspace = new ReviewWorkspace(root, "demo", async ({ prompt }) => {
-        const ruleCheckId = prompt.match(/Use read_rule_check with id ([\w-]+)/)?.[1];
-        if (ruleCheckId && showRuleCheck) {
-            void workspace.review.ruleCheck.report({
-                id: ruleCheckId, coverage: [{ file, first: 1, last: 16 }, { file: "source/Demo/manifest.json", first: 1, last: 1 }],
-                notes: "Synthetic review results. No Copilot request or GitHub write was sent.",
-                findings: [
+        const review = prompt.match(/Use read_rule_check with id ([\w-]+) and batch ([\w-]+)/);
+        if (review && showRuleCheck) {
+            const checks = workspace.review.ruleCheck;
+            const request = checks.read(review[1], review[2]);
+            const source = await workspace.source(file);
+            const examples = [
                     { file, first: 15, last: 15, rule: "RULE-001", original: "request the state of a device", replacement: "send a status request",
                         impact: "The example uses a different phrase for the operation defined in State reporting.",
                         verification: "Checked State reporting: the request still returns the current state. Unavailable devices still report the separately defined failure result." },
                     { file, first: 11, last: 11, rule: "RULE-002", original: "an unavailable result", decision: true,
                         impact: "An implementer cannot tell which result to return. Confirm the result identifier before editing." },
-                ],
-            }).catch(error => process.stderr.write(`${error.message}\n`));
+            ].filter(item => source.includes(item.original));
+            const report = fixtureReport(request, examples);
+            if (request.pass === "verify") report.notes = "Synthetic results. No Copilot request or GitHub write was sent.";
+            void checks.report(report).catch(error => process.stderr.write(`${error.message}\n`));
             return "demo-rule-check";
         }
         const batchId = prompt.match(/read_batch with batchId ([\w-]+)/)?.[1];

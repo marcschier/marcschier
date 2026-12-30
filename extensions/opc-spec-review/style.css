@@ -127,6 +127,8 @@ blockquote { border-left: 3px solid var(--true-color-blue, #0969da); margin: 12p
 .rule-finding.current { border-inline-start: 3px solid var(--true-color-blue); }
 .rule-finding blockquote { font-size: 13px; }
 .rule-check-notes { white-space: pre-wrap; }
+#rule-findings details { overflow-wrap: anywhere; margin-block: 6px; }
+#rule-findings details details { padding-inline-start: 8px; font-size: 12px; }
 #rule-violation-tooltip {
     position: fixed; z-index: 5; max-width: min(320px, calc(100vw - 16px)); padding: 5px 9px;
     border: 1px solid var(--border-color-default); border-radius: 6px;

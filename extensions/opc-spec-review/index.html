@@ -55,11 +55,11 @@
       <section id="tab-rule-check" class="tab drawer" hidden>
         <div class="inline"><h2>Rule check</h2><button data-close-drawer title="Close rule findings without clearing the underlines.">Close</button></div>
         <div class="inline">
-          <button id="rule-check-start" title="Ask Copilot to review the current worktree against every numbered rule.">Validate rules</button>
+          <button id="rule-check-start" title="Queue multiple Copilot requests for rule, section, cross-document and verification checks.">Validate rules</button>
           <button id="rule-check-fix" title="Prepare editorial fixes in Tracked changes for your approval." disabled>Prepare fixes</button>
-          <button id="rule-check-clear" title="Clear the findings and underlines without changing files or staged fixes." disabled>Clear</button>
+          <button id="rule-check-clear" title="Stop validation and clear findings without changing files or staged fixes." disabled>Clear</button>
         </div>
-        <p id="rule-check-status" class="hint" role="status">Check the rendered specification and its source against the repository’s numbered rules.</p>
+        <p id="rule-check-status" class="hint" role="status">Validate rules queues multiple Copilot requests. Use Coverage to inspect results and Clear to stop.</p>
         <div id="rule-findings"></div>
       </section>
       <section class="pane-section" aria-labelledby="comments-heading">
@@ -114,6 +114,7 @@
         <details class="workflow"><summary>Read older pages and diffs</summary><p>Back and Forward restore your place after following a link. You can comment on both sides of the PR base diff and keep commenting when the source changes. The canvas keeps the original quote and follows verified edits. If it cannot find a unique match, use All threads and re-anchor the comment manually.</p></details>
         <details class="workflow"><summary>Address comments and reply</summary><p>Use Address all open or Comments → Options → Address selected for proposals. Auto-address local instead watches local comments, applies verified edits (including structural, rule and related-file changes) and resolves fixed comments. Uncheck it or switch specifications to stop. Rebuild when ready to see the edits. GitHub actions remain manual.</p></details>
         <details class="workflow"><summary>Apply all changes</summary><p>Apply all asks Copilot to check other open local comments against the changes and resolve verified fixes. It also requests repairs for conflicting proposals, even with automatic review off. Only repairs within your approval can apply. Check the remaining proposals if a repair is blocked.</p></details>
+        <details class="workflow"><summary>Check every rule</summary><p>Validate rules queues checks by rule, by section, across files and for verification. Expand Coverage to inspect evidence. Missing results are retried twice. Clear stops validation. Prepare fixes stages compatible corrections for your review. Applied corrections trigger another check on rebuild.</p></details>
         <details class="workflow"><summary>Turn a comment into a rule</summary><p>Check Make this a rule on a thread. On GitHub, put <code>!rule</code> on its own line in a comment or reply. To revise a rule, add a follow-up and check Revise rule, or write <code>!rule RULE-001</code> using its number. Use Review change to approve the proposed rule and its source edits, then review any prepared reply separately.</p></details>
         <details class="workflow"><summary>Ask about or edit source</summary><p>Right-click a selection for Edit Markdown or Ask Copilot, or use a source pencil. Questions and rewrite requests start a private comment thread. Use Ask follow-up or Request change from answer on that thread. Stage manual draft keeps a standalone Markdown proposal in Activity and opens Review changes. Generated content is read-only. Undo guards against overwriting external edits.</p></details>
         <details class="workflow"><summary>Publish approved changes</summary><p>Use Publish source edits... to authorize committing and pushing accepted edits on the feature branch. This does not submit comments or resolve threads.</p></details>

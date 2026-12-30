@@ -20,16 +20,20 @@ const actions = [
     ["propose_edit", "Return replacement Markdown for the complete original range in read_request. This only stages a proposal; the user accepts it.", object({ requestId: string, replacement: { type: "string" }, explanation: string }, ["requestId", "replacement", "explanation"]), input => workspace.propose(input)],
     ["report_request", "Answer a selection question, report a failed rewrite, or report a requested GitHub operation's result.", object({ requestId: string, message: string, failed: { type: "boolean" } }, ["requestId", "message"]), input => workspace.report(input)],
     ["change_review_context", "Read the current publication fingerprint, authored file paths and editorial rules before staging tracked suggestions.", object({ spec: string }, ["spec"]), input => workspace.review.changeContext(input.spec)],
-    ["read_rule_check", "Read the files and numbered rules for a user-started specification validation.", object({ id: string }, ["id"]),
-        input => workspace.review.ruleCheck.read(input.id)],
-    ["report_rule_check", "Return verified rule findings and coverage without making edits.", object({
-        id: string, notes: { type: "string" },
-        coverage: { type: "array", maxItems: 1000, items: object(lineRange, ["file", "first", "last"]) },
+    ["read_rule_check", "Read the current rule review batch, its exact checks, source ranges, literal matches and rules.",
+        object({ id: string, batch: string }, ["id", "batch"]), input => workspace.review.ruleCheck.read(input.id, input.batch)],
+    ["report_rule_check", "Report one batch. Give each assigned rule and section an evidenced verdict. Missing checks are retried.", object({
+        id: string, batch: string, notes: { type: "string", maxLength: 8000 },
+        results: { type: "array", maxItems: 64, items: object({
+            rule: string, section: string, outcome: { enum: ["compliant", "notApplicable", "violation", "decision", "unchecked"] },
+            evidence: { ...string, maxLength: 2000 }, excerpt: { ...string, maxLength: 500 },
+        }, ["rule", "section", "outcome", "evidence"]) },
+        exceptions: { type: "array", items: object({ id: string, reason: { ...string, maxLength: 1000 } }, ["id", "reason"]) },
         findings: { type: "array", maxItems: 500, items: object({
             ...lineRange, rule: string, original: string, quote: string, impact: string, decision: { type: "boolean" },
             replacement: { type: "string" }, verification: string,
         }, ["file", "first", "last", "rule", "original", "impact"]) },
-    }, ["id", "coverage", "findings"]), input => workspace.review.ruleCheck.report(input)],
+    }, ["id", "batch", "results", "findings"]), input => workspace.review.ruleCheck.report(input)],
     ["stage_change", "Stage one tracked suggestion without creating a comment or editing source. Group dependent edits only; the user decides each suggestion in the canvas. For related authored files, supply relatedReason.", object({
         spec: string, fingerprint: string, explanation: string, edits: { type: "array", minItems: 1, maxItems: 250, items: documentEdit },
     }, ["spec", "fingerprint", "explanation", "edits"]), input => workspace.review.stageChange(input)],

@@ -182,20 +182,47 @@ Standalone suggestions stay staged until you approve them.
 
 ## Check a specification against the rules
 
-Open **More tools** → **Rule check** → **Validate rules** to have Copilot check the current
-worktree, including uncommitted changes, against the numbered rules in
-`rules.md`. It reads the authored specification and conformance Markdown,
-profile and manifest data, and relevant NodeSet XML as text. Results show
-the rule, source range, impact, and any unread ranges. Findings that map to
-rendered text are underlined. Hover over the underline to see the rule number
-and title. Source-only or ambiguous findings stay listed
-without a guessed highlight. The review is advisory, not certification.
+Use **More tools** → **Rule check** → **Validate rules** once. The canvas
+queues several Copilot requests in the current session. Large specifications
+and rule sets require more requests. **Clear** stops the run and discards its
+results, not edits or proposals already staged.
+
+The canvas reads complete `### RULE-001: Title` blocks in `rules.md`,
+including exceptions after examples. It inventories Markdown and structured
+source files in the selected specification, including unmapped guides,
+conformance text, examples, manifests, profiles and relevant model files.
+It splits Markdown at headings and divides long sections and data files into
+smaller ranges. Uncommitted changes are included. If a source or rule changes
+during the run, rebuild and start a new check.
+
+The first pass checks small groups of rules across sections. A second pass
+reads by section without supplying the previous findings. A third compares
+requirements, tables, examples and other files. The final pass challenges
+clean results, reviews earlier findings and looks for repeated excerpts.
+These are separate passes in one session, not independent reviewers.
+
+Use **Coverage** to inspect each rule's verdicts and evidence. A compliant
+section needs a matching source excerpt. A rule that doesn't apply needs a
+reason. Missing checks, unsupported excerpts and unaccounted literal matches
+are retried up to twice. If gaps remain, the review is **Incomplete** and
+**Prepare fixes** stays disabled. Complete coverage does not guarantee that
+every semantic violation was detected.
+
+The canvas searches for literal `**Before:**` examples. Rules can also
+include `**Forbidden:** old term` or `**Capitalization:** Server` on separate
+lines. The latter finds case variants, not correctly spelled `Server`.
+Each match needs a finding or an explained exception. These fields are
+literal text, not regular expressions. Hover over an underlined finding for
+the rule number and title. Source-only or ambiguous findings stay listed
+without a guessed highlight.
 
 **Prepare fixes** stages proposed editorial corrections in **Tracked
 changes**. Each includes a note on the counterpart and expected behavior
-checked before proposing the edit. You choose what to apply; findings that
-would change behavior stay marked **Decision needed**. **Clear** removes
-findings and underlines, not source changes or proposals already staged.
+checked before proposing the edit. Identical edits are staged once.
+Disputed wording, overlapping corrections and behavior changes stay marked
+**Decision needed**. You choose what to apply. When the preview rebuilds
+after applying rule fixes, the canvas automatically rechecks the publication,
+including cross-references that may be affected elsewhere.
 
 ## Turn a comment thread into a rule
 

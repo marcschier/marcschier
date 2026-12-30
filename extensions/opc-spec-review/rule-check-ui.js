@@ -4,6 +4,9 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
     const start = $("rule-check-start"), fix = $("rule-check-fix"), clear = $("rule-check-clear");
     const list = $("rule-findings"), status = $("rule-check-status"), count = $("rule-check-count");
     const tooltip = $("rule-violation-tooltip");
+    const phases = { rules: "By rule", sections: "By section", cross: "Cross-document", verify: "Verification" };
+    const verdicts = { compliant: "Compliant", notApplicable: "Not applicable", violation: "Violation",
+        decision: "Decision needed", unchecked: "Unchecked" };
     let report, signature, busy = false, selected, ranges = new Map(), mountedDoc;
     const hideTooltip = () => { tooltip.hidden = true; };
 
@@ -44,28 +47,74 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
         for (const row of list.querySelectorAll("[data-finding]")) row.classList.toggle("current", row.dataset.finding === id);
     }
 
+    function coverage() {
+        const { id, rules, progress } = report;
+        const details = element("details");
+        details.append(element("summary", `Coverage: ${rules.length} rules × ${progress.sections} sections · ${progress.remaining} checks remaining`));
+        details.append(element("p", `${progress.candidates} literal matches · ${progress.exceptions} explained exceptions`, "hint"));
+        const select = element("select"), rows = element("div");
+        select.setAttribute("aria-label", "Show coverage for rule");
+        for (const rule of rules) select.add(new Option(`${rule.id}: ${rule.title}`, rule.id));
+        const load = run(async () => {
+            const rule = select.value;
+            const data = await api("rule-check-coverage", { spec: getSpec(), id, rule });
+            if (!details.isConnected || rule !== select.value) return;
+            rows.replaceChildren();
+            for (const item of data) {
+                const row = element("details");
+                const checks = Object.keys(phases).filter(key => item[key]);
+                const label = item.file ? `${item.id} · ${item.file}:${item.first}–${item.last} · ${item.title}` : item.title;
+                row.append(element("summary", `${label} · ${checks.map(key => verdicts[item[key].outcome]).join(" / ")}`));
+                for (const key of checks) row.append(element("p",
+                    `${phases[key]}: ${verdicts[item[key].outcome]} · ${item[key].evidence ?? "Pending"}${item[key].excerpt ? ` · “${item[key].excerpt}”` : ""}`, "hint"));
+                for (const match of item.exceptions ?? []) row.append(element("p",
+                    `Exception at ${match.file}:${match.line}:${match.column} · “${match.original}” · ${match.reason}`, "hint"));
+                rows.append(row);
+            }
+        });
+        details.addEventListener("toggle", () => { if (details.open) load(); });
+        select.addEventListener("change", load);
+        details.append(select, rows);
+        return details;
+    }
+
     function render() {
         const findings = report?.findings ?? [];
-        start.disabled = busy || !getPreview() || report?.state === "running";
-        fix.disabled = busy || !getPreview() || report?.stale || !!report?.staged || !findings.some(item => item.replacement !== undefined);
+        start.disabled = busy || !getPreview() || report?.state === "running" && !report.stale;
+        fix.disabled = busy || !getPreview() || report?.state !== "complete" || report.stale || !!report.staged ||
+            !findings.some(item => item.replacement !== undefined);
         clear.disabled = !report || busy;
         count.hidden = !findings.length || !!report?.stale;
         count.textContent = findings.length;
         const signatureNow = JSON.stringify([report, [...ranges.keys()]]);
         if (signatureNow === signature) return;
         signature = signatureNow;
-        status.textContent = report?.stale ? "The preview or rules changed. Clear these results and validate again." :
-            report?.state === "running" ? "Copilot is reviewing the worktree. Results will appear here." :
+        const progress = report?.progress;
+        status.textContent = report?.state === "awaitingRebuild" ? "Corrections applied. Validation will restart on rebuild." :
+            report?.stale ? "The preview or rules changed. Clear these results and validate again." :
+            report?.state === "running" ? `${phases[progress.pass]} · batch ${progress.batch} of ${progress.batches}${progress.retry ? ` · retry ${progress.retry}` : ""} · ${findings.length} findings` :
             report?.state === "failed" ? report.error :
-            report?.state === "complete" ? `${findings.length ? `${findings.length} findings · ${ranges.size} underlined in the preview` : "No findings in the reviewed ranges"}${report.gaps.length ? " · Incomplete coverage" : ""}${report.staged ? ` · ${report.staged} fixes prepared` : ""}` :
-            "Check the rendered specification and its source against the repository’s numbered rules.";
+            report?.state === "incomplete" ? `Incomplete review · ${progress.remaining} checks outstanding · ${findings.length} findings. Validate again before preparing fixes.` :
+            report?.state === "complete" ? `${findings.length ? `${findings.length} findings · ${ranges.size} underlined in the preview` : "No findings in the reviewed ranges"}${report.staged ? ` · ${report.staged} fixes prepared` : ""}` :
+            "Validate rules queues multiple Copilot requests. Use Coverage to inspect results and Clear to stop.";
+        const previous = list.querySelector("details");
+        const selectedRule = previous?.querySelector("select")?.value;
         list.replaceChildren();
+        if (progress) {
+            const matrix = coverage();
+            if (previous?.open && report.rules.some(rule => rule.id === selectedRule)) {
+                matrix.querySelector("select").value = selectedRule;
+                matrix.open = true;
+            }
+            list.append(matrix);
+        }
         if (report?.notes) list.append(element("p", report.notes, "hint rule-check-notes"));
         if (report?.gaps?.length) {
             const details = element("details");
-            details.append(element("summary", "Unread source ranges"));
+            details.append(element("summary", "Unchecked rules and sections"));
             const gaps = element("ul");
-            for (const { file, first, last } of report.gaps) gaps.append(element("li", `${file}:${first}–${last}`));
+            for (const { rule, pass, section, reason } of report.gaps)
+                gaps.append(element("li", `${rule} · ${phases[pass]} · ${section}: ${reason}`));
             details.append(gaps);
             list.append(details);
         }
@@ -77,6 +126,7 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
                 item.replacement !== undefined ? "Proposed correction" : "Review manually", "badge"));
             row.append(meta, element("p", item.impact), element("blockquote", item.quote ?? item.original),
                 element("p", `${item.file}:${item.first}${item.last !== item.first ? `–${item.last}` : ""}`, "meta"));
+            if (item.conflict) row.append(element("p", item.conflict, "hint"));
             if (!report.stale && item.anchor && frame.contentDocument?.getElementById(item.anchor)) {
                 const exact = ranges.has(item.id);
                 row.append(button(exact ? "Show in document" : "Show clause", () => jump(item.id, item.anchor),

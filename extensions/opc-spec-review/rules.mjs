@@ -14,7 +14,7 @@ function requireRule(value, message) {
     if (!value) throw new Error(message);
 }
 
-function lines(text) {
+export function lines(text) {
     let fence;
     return text.split(/\r?\n/).map(line => {
         const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -56,6 +56,10 @@ export function parseRules(text) {
         }
     }
     for (const rule of rules.values()) {
+        // The generated fields are the editable portion. Validation also needs any handwritten
+        // exceptions and supplementary examples following the After field.
+        rule.reviewText = source.slice(rule.start, rule.end).filter(({ visible, line }) => !visible || !link.test(line))
+            .map(({ line }) => line).join("\n").trimEnd();
         const block = source.slice(rule.start + 1, rule.end);
         const labels = block.findIndex(({ line }) => /^\*\*After:\*\* /.test(line));
         if (labels >= 0 && ["Issue", "Change", "Before"].every(label => block.slice(0, labels).some(({ line }) => line.startsWith(`**${label}:** `)))) {

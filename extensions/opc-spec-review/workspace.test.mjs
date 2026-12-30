@@ -6,7 +6,8 @@ import os from "node:os";
 import { ReviewWorkspace, digest, sourceRange, applyReplacement, addedLines, contained, parseTarget } from "./workspace.mjs";
 import { startServer } from "./server.mjs";
 import { marker, revision } from "./github-review.mjs";
-import { latestDirective, readRules } from "./rules.mjs";
+import { latestDirective, parseRules, readRules, writeRule } from "./rules.mjs";
+import { fixtureReport } from "./rule-check-fixture.mjs";
 
 async function fixture(t, branch = "feature") {
     const root = await mkdtemp(path.join(os.tmpdir(), "opc-review-test-"));
@@ -33,7 +34,35 @@ async function fixture(t, branch = "feature") {
     return { workspace, root, file, content, sends, refreshPreview, input, make };
 }
 
-test("rule checks report exact findings and coverage gaps and prepare only verified editorial fixes", async t => {
+test("a rule check cannot declare complete coverage from line ranges while a numbered rule was skipped", async t => {
+    const { workspace, root, file, refreshPreview } = await fixture(t);
+    await writeFile(path.join(root, "rules.md"), "### RULE-001: Avoid bold\nFlag bold.\n### RULE-002: Avoid requirement\nUse obligation.\n");
+    await refreshPreview();
+    const checks = workspace.review.ruleCheck;
+    await checks.start("Demo", "panel");
+    const run = checks.runs.get("Demo");
+    const { id } = run;
+    const { files, batch } = checks.read(id, run.batch);
+    const coverage = files.map(({ file, lines }) => ({ file, first: 1, last: lines }));
+    const finding = { file, first: 3, last: 3, rule: "RULE-001", original: "bold", impact: "Unexpected emphasis." };
+    await checks.report({ id, batch, coverage, findings: [finding], results: [] });
+    assert.notEqual(run.state, "complete");
+    assert(checks.snapshot("Demo", run.rulesHash).progress.remaining > 0);
+    await assert.rejects(checks.report({ id, batch, findings: [], results: [] }), /no longer active/);
+    while (run.state === "running") {
+        const request = checks.read(id, run.batch);
+        const report = fixtureReport(request, [finding]);
+        if (request.pass === "rules") report.results = report.results.filter(result => result.rule === "RULE-001");
+        await checks.report(report);
+    }
+    assert.equal(run.state, "incomplete");
+    assert.equal(run.gaps.length, run.sections.length);
+    assert(run.gaps.every(item => item.rule === "RULE-002" && item.pass === "rules"));
+    assert.equal(checks.coverage("Demo", id, "RULE-002")[0].rules.outcome, "unchecked");
+    await assert.rejects(checks.fix("Demo", id), /Complete the rule check/);
+});
+
+test("a rule check reviews unmapped sources, verifies each pass and prepares only unique verified editorial fixes", async t => {
     const { workspace, root, file, refreshPreview, content, sends } = await fixture(t);
     const spec = "Demo", checks = workspace.review.ruleCheck, rule = "RULE-001", profile = "source/Demo/profile.json";
     const rulesPath = path.join(root, "rules.md");
@@ -43,24 +72,39 @@ test("rule checks report exact findings and coverage gaps and prepare only verif
     await writeFile(path.join(root, nodeset), "<UANodeSet/>");
     const ctt = "source/Demo/ctt-server.md";
     await writeFile(path.join(root, ctt), "Conformance expectations");
+    const guide = "source/Demo/guide.md";
+    await writeFile(path.join(root, guide), "# One\n\n```md\n# Not a heading\n```\n## Two\n\nExample.");
     await refreshPreview();
     await checks.start(spec, "test-panel");
-    const { id } = checks.runs.get(spec);
-    const context = checks.read(id);
+    const run = checks.runs.get(spec), { id, batch } = run;
+    const context = checks.read(id, batch);
     assert.deepEqual(context.rules.map(rule => rule.id), ["RULE-001"]);
-    assert.deepEqual(context.files.map(entry => entry.file).sort(), [ctt, file, nodeset, profile, "source/Demo/manifest.json"].sort());
-    assert.match(sends[0].prompt, /Pass 2.*every numbered rule/);
+    assert.deepEqual(context.files.map(entry => entry.file).sort(), [ctt, file, nodeset, profile, guide, "source/Demo/manifest.json"].sort());
+    assert.equal(context.files.find(entry => entry.file === guide).editable, false);
+    assert.deepEqual(context.sections.filter(item => item.file === guide).map(item => [item.first, item.last]), [[1, 5], [6, 8]]);
+    assert.match(sends[0].prompt, /Review by rule/);
     const editorial = { file, first: 3, last: 3, rule, original: "requirement", replacement: "obligation", impact: "Name the obligation.",
         verification: "Checked the owning clause. The validation outcome stays the same even when the optional field is omitted." };
     const decision = { file: profile, first: 1, last: 1, rule, original: "unspecified", impact: "The failure result is unclear.", decision: true };
-    const coverage = [{ file, first: 1, last: 3 }];
-    await assert.rejects(checks.report({ id, coverage, findings: [{ ...editorial, original: "not in the source" }] }), /unique range/);
-    await assert.rejects(checks.report({ id, coverage, findings: [{ ...decision, replacement: "failure", verification: "Tested." }] }), /editable Markdown/);
-    await checks.report({ id, coverage, findings: [editorial, decision] });
+    await assert.rejects(checks.report({ id, batch, results: [], findings: [{ ...editorial, original: "not in the source" }] }), /unique range/);
+    await assert.rejects(checks.report({ id, batch, results: [], findings: [{ ...decision, replacement: "failure", verification: "Tested." }] }), /editable Markdown/);
+    const passes = new Set();
+    while (run.state === "running") {
+        const request = checks.read(id, run.batch);
+        passes.add(request.pass);
+        if (request.pass === "verify") assert.equal(request.earlierFindings.length, 2);
+        const report = fixtureReport(request, [editorial, decision]);
+        if (request.batch === batch) report.results.pop();
+        await checks.report(report);
+        if (request.batch === batch) assert.equal(checks.read(id, run.batch).checks.length, 1);
+    }
     const snapshot = (await workspace.review.ruleSnapshot(spec)).ruleCheck;
-    assert.equal(snapshot.findings[0].anchor, "sec_1");
-    assert.equal(snapshot.findings[1].anchor, undefined);
-    assert(snapshot.gaps.some(gap => gap.file === file && gap.first === 4 && gap.last === 4));
+    assert.deepEqual([...passes], ["rules", "sections", "cross", "verify"]);
+    assert.equal(snapshot.state, "complete");
+    assert.equal(snapshot.progress.remaining, 0);
+    assert.equal(snapshot.findings.length, 2);
+    assert.equal(snapshot.findings.find(entry => entry.file === file).anchor, "sec_1");
+    assert.equal(snapshot.findings.find(entry => entry.file === profile).anchor, undefined);
     await writeFile(rulesPath, `### ${rule}: Changed rule\n`);
     await assert.rejects(checks.fix(spec, id), /Editorial rules changed/);
     await writeFile(rulesPath, `### ${rule}: Name each result\n\nUse the defined name.\n`);
@@ -70,7 +114,163 @@ test("rule checks report exact findings and coverage gaps and prepare only verif
     await checks.clear(spec);
     assert.equal((await workspace.review.ruleSnapshot(spec)).ruleCheck, null);
     assert.equal(workspace.review.snapshot(spec).changes.length, 1);
-    await assert.rejects(checks.report({ id, coverage, findings: [] }), /no longer active/);
+    await assert.rejects(checks.report({ id, batch, results: [], findings: [] }), /no longer active/);
+});
+
+test("handwritten exceptions after an example reach the reviewer without being replaced by a rule revision", () => {
+    const source = "## Wording\n### RULE-001: Terms\n**Issue:** Vague\n**Change:** Be precise\n**Before:** X\n**After:** Y\n" +
+        "Except in quoted text.\n\n```md\n### RULE-099: Example only\n```\n### RULE-002: Another rule\n";
+    const registry = parseRules(source);
+    assert.deepEqual([...registry.rules.keys()], ["RULE-001", "RULE-002"]);
+    assert.match(registry.rules.get("RULE-001").reviewText, /Except in quoted text/);
+    assert.doesNotMatch(registry.rules.get("RULE-001").reviewText, /Another rule/);
+    const revised = writeRule(source, "RULE-001", { ...sampleRule, group: "Wording" }, "a".repeat(64), "b".repeat(64));
+    assert.match(parseRules(revised).rules.get("RULE-001").reviewText, /Except in quoted text/);
+});
+
+test("literal checks distinguish forbidden, case, and formatting examples from compliant counterparts", async t => {
+    const { workspace, file, root, refreshPreview } = await fixture(t);
+    const spec = "Demo", checks = workspace.review.ruleCheck;
+    const corpus = [
+        ["Forbidden", "old term", "old term", "new term"],
+        ["Capitalization", "Server", "server", "Server"],
+        ["Before", "**incorrect**", "**incorrect**", "**correct**"],
+    ];
+    await writeFile(path.join(root, "rules.md"), corpus.map(([kind, literal], i) =>
+        `### RULE-00${i + 1}: ${kind}\n**${kind}:** ${literal}\n`).join("\n"));
+    await writeFile(path.join(root, file), corpus.map(([, , before, after]) => `${before} and ${after}`).join("\n") +
+        "\nold term again.\nold terminology is different.\n");
+    await refreshPreview();
+    await checks.start(spec, "panel");
+    const run = checks.runs.get(spec), request = checks.read(run.id, run.batch);
+    assert.deepEqual(request.candidates.map(hit => [hit.line, hit.original]), [[1, "old term"], [4, "old term"], [2, "server"], [3, "**incorrect**"]]);
+    const examples = request.candidates.slice(1).map(hit => ({ file, rule: hit.rule, first: hit.line, last: hit.line,
+        original: hit.original, impact: `Incorrect ${hit.kind}` }));
+    await checks.report(fixtureReport(request, examples));
+    const retry = checks.read(run.id, run.batch);
+    assert.deepEqual(retry.checks, [{ rule: "RULE-001", section: request.candidates[0].section }]);
+    await checks.report({ ...fixtureReport(retry, [examples[0]]), exceptions: [{ id: retry.candidates[0].id, reason: "Quoted historical term." }] });
+    assert.equal(run.exceptions.size, 1);
+    while (run.state === "running") {
+        const current = checks.read(run.id, run.batch);
+        const report = fixtureReport(current, examples);
+        if (current.pass === "verify") {
+            assert.deepEqual(current.candidates.map(hit => hit.line), [1, 5]);
+            report.exceptions = current.candidates.map(hit => ({ id: hit.id, reason: hit.line === 1 ? "Historical quote." : "Part of terminology." }));
+        }
+        await checks.report(report);
+    }
+    assert.equal(run.state, "complete");
+    assert.equal(run.findings.length, 3);
+});
+
+test("decisions, conflicting fixes, and duplicate occurrences leave only independent safe edits to stage", async t => {
+    const { workspace, root, file, refreshPreview } = await fixture(t);
+    const spec = "Demo", checks = workspace.review.ruleCheck;
+    await writeFile(path.join(root, "rules.md"), "### RULE-001: Be precise\n### RULE-002: Use the defined terms\n");
+    await refreshPreview();
+    await checks.start(spec, "panel");
+    const run = checks.runs.get(spec);
+    const example = (rule, line, original, replacement) => ({ rule, file, first: line, last: line, original,
+        replacement, impact: "Term is inconsistent.", verification: "Checked the definition and unchanged obligation." });
+    const examples = [example("RULE-001", 3, "requirement", "obligation"), example("RULE-002", 3, "**bold** requirement", "condition"),
+        example("RULE-001", 4, "Another line", "Next line"), example("RULE-002", 4, "Another line", "Next line")];
+    while (run.state === "running") {
+        const request = checks.read(run.id, run.batch);
+        const report = fixtureReport(request, examples);
+        if (request.pass === "cross") report.findings[0] = { ...report.findings[0], replacement: "rule" };
+        await checks.report(report);
+    }
+    assert.equal(run.findings.filter(item => item.decision && item.conflict && item.replacement === undefined).length, 2);
+    assert.deepEqual(await checks.fix(spec, run.id), { count: 1 });
+    const [change] = workspace.review.bulkPlan(spec).changes;
+    assert.equal(change.edits[0].replacement, "Next line");
+    await workspace.review.decideChange({ id: change.id, batchId: change.batchId, accept: true });
+    assert.equal(run.state, "awaitingRebuild");
+    await refreshPreview();
+    await checks.rebuilt(spec);
+    const next = checks.runs.get(spec);
+    assert.notEqual(next.id, run.id);
+    assert.equal(next.state, "running");
+    assert.equal(next.fingerprint, await workspace.fingerprint(spec));
+    assert.match(checks.read(next.id, next.batch).sections.find(part => part.file === file).source, /Next line/);
+    await checks.rebuilt(spec);
+    assert.equal(checks.runs.get(spec), next);
+});
+
+test("wrong, repeated and stale reports cannot advance coverage; clearing cancels queued work", async t => {
+    const { workspace, root, file, refreshPreview, sends } = await fixture(t);
+    const spec = "Demo", checks = workspace.review.ruleCheck;
+    await writeFile(path.join(root, "rules.md"), "### RULE-001: Be precise\n");
+    await refreshPreview();
+    await checks.start(spec, "panel");
+    const run = checks.runs.get(spec), request = checks.read(run.id, run.batch);
+    const report = fixtureReport(request, []);
+    const [verdict] = report.results;
+    for (const results of [[verdict, verdict], [{ ...verdict, evidence: " " }], [{ ...verdict, rule: "RULE-999" }],
+        [{ ...verdict, outcome: "violation" }]]) await assert.rejects(checks.report({ ...report, results }), /outcome|findings/);
+    assert.equal(run.results.size, 0);
+    await writeFile(path.join(root, file), "External change.\n");
+    await assert.rejects(checks.report(report), /changed during review/);
+    assert.equal(run.state, "failed");
+    assert.equal(sends.length, 1);
+    await refreshPreview();
+    await checks.start(spec, "panel");
+    const next = checks.runs.get(spec);
+    await checks.clear(spec);
+    assert.throws(() => checks.read(next.id, next.batch), /no longer active/);
+    assert.equal(sends.length, 2);
+});
+
+test("compliance needs exact section evidence and a disputed correction cannot be staged", async t => {
+    const { workspace, file, root, refreshPreview } = await fixture(t);
+    const spec = "Demo", checks = workspace.review.ruleCheck;
+    const rulesFile = path.join(root, "rules.md");
+    await writeFile(rulesFile, "### RULE-001: Terminology\n### RULE-2: Missing zeroes\n");
+    await refreshPreview();
+    await assert.rejects(checks.start(spec, "panel"), /Unrecognized rule heading/);
+    await writeFile(rulesFile, "### RULE-001: Terminology\n");
+    await checks.start(spec, "panel");
+    const run = checks.runs.get(spec);
+    const request = checks.read(run.id, run.batch);
+    const report = fixtureReport(request, []);
+    const target = report.results.find(result => result.section === request.sections.find(part => part.file === file).id);
+    target.excerpt = "This passage never occurs in the section.";
+    await checks.report(report);
+    const retry = checks.read(run.id, run.batch);
+    assert.deepEqual(retry.checks, [{ rule: target.rule, section: target.section }]);
+    const finding = { rule: target.rule, file, first: 3, last: 3, original: "requirement", replacement: "obligation",
+        impact: "Terminology", verification: "Same definition in the governing clause." };
+    while (run.state === "running") {
+        const next = checks.read(run.id, run.batch);
+        await checks.report(fixtureReport(next, next.pass === "verify" ? [] : [finding]));
+    }
+    assert.equal(run.findings[0].decision, true);
+    assert.match(run.findings[0].conflict, /did not confirm/);
+    await assert.rejects(checks.fix(spec, run.id), /No editorial fixes/);
+});
+
+test("the verification pass finds an omitted occurrence in another file even after clean section reports", async t => {
+    const { workspace, root, file, refreshPreview } = await fixture(t);
+    const spec = "Demo", checks = workspace.review.ruleCheck, other = "source/Demo/example.md";
+    await writeFile(path.join(root, "rules.md"), "### RULE-001: Terminology\nUse the defined term.\n");
+    await writeFile(path.join(root, other), "A repeated requirement.\n");
+    await refreshPreview();
+    await checks.start(spec, "panel");
+    const run = checks.runs.get(spec);
+    const finding = { rule: "RULE-001", file, first: 3, last: 3, original: "requirement", impact: "Undefined term." };
+    const repeated = { ...finding, file: other, first: 1, last: 1 };
+    let verified = false;
+    while (run.state === "running") {
+        const next = checks.read(run.id, run.batch);
+        if (next.pass === "verify") {
+            assert.deepEqual(next.candidates.map(item => [item.file, item.line, item.column]), [[other, 1, 12]]);
+            await checks.report(fixtureReport(next, verified ? [finding, repeated] : [finding]));
+            verified = true;
+        } else await checks.report(fixtureReport(next, [finding]));
+    }
+    assert.equal(run.state, "complete");
+    assert.deepEqual(run.findings.map(item => item.file), [file, other]);
 });
 
 test("inline wording requires an exact current selection and records an undoable local edit", async t => {

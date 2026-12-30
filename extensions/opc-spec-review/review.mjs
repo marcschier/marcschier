@@ -1302,6 +1302,7 @@ For other items report edit (one replacement limited to the original range), rep
             job.state = "applied";
             delete job.pendingWrites;
             await this.ws.save();
+            this.ruleCheck.applied(job);
         });
     }
 

@@ -383,7 +383,7 @@ export class ReviewWorkspace {
     }
     async build(name) {
         this.spec(name);
-        return this.exclusive(async () => {
+        const page = await this.exclusive(async () => {
             await this.assertBranch();
             this.building = true;
             this.previews.delete(name);
@@ -424,6 +424,8 @@ export class ReviewWorkspace {
                 throw new Error(this.lastBuild.output);
             } finally { this.building = false; }
         });
+        await this.review.ruleCheck.rebuilt(name);
+        return page;
     }
     async buildBaseDiff(name) {
         return this.exclusive(async () => {
