@@ -235,10 +235,22 @@ test("rendered comments, reader position, and question-to-edit flow work through
         const ruleCheck = workspace.review.ruleCheck;
         const click = id => evaluate(`document.getElementById('${id}').click()`);
         await evaluate("document.querySelector('[data-tab=rule-check]').click()");
+        assert.equal(await evaluate("document.getElementById('rule-check-auto').checked"), false);
+        await click("rule-check-auto");
         await click("rule-check-start");
         await until(() => ruleCheck.runs.has(spec));
         const review = ruleCheck.runs.get(spec);
         await until(() => evaluate("document.getElementById('rule-check-status').textContent.includes('By rule')"));
+        assert.equal(review.automatic, true);
+        const firstToken = review.batch;
+        await click("rule-check-pause");
+        await until(() => evaluate("!document.getElementById('rule-check-resume').hidden && !document.getElementById('rule-check-resume').disabled"));
+        assert.equal(review.state, "paused");
+        assert.equal(await evaluate("document.getElementById('rule-check-auto').checked"), false);
+        await click("rule-check-resume");
+        await until(() => review.state === "running");
+        assert.notEqual(review.batch, firstToken);
+        assert.equal(review.automatic, false);
         assert.equal(await evaluate("document.getElementById('rule-check-fix').disabled"), true);
         const examples = [
             { file, first: 3, last: 3, rule: "RULE-001", original: "Paragraph 0 explains a requirement.", quote: "requirement",

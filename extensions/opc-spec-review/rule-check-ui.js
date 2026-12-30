@@ -4,7 +4,8 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
     const start = $("rule-check-start"), fix = $("rule-check-fix"), clear = $("rule-check-clear");
     const list = $("rule-findings"), status = $("rule-check-status"), count = $("rule-check-count");
     const tooltip = $("rule-violation-tooltip");
-    const phases = { rules: "By rule", sections: "By section", cross: "Cross-document", verify: "Verification" };
+    const phases = { rules: "By rule", sections: "By section", cross: "Cross-document", verify: "Verification", recheck: "Recheck" };
+    const pause = $("rule-check-pause"), resume = $("rule-check-resume"), automatic = $("rule-check-auto");
     const verdicts = { compliant: "Compliant", notApplicable: "Not applicable", violation: "Violation",
         decision: "Decision needed", unchecked: "Unchecked" };
     let report, signature, busy = false, selected, ranges = new Map(), mountedDoc;
@@ -50,7 +51,8 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
     function coverage() {
         const { id, rules, progress } = report;
         const details = element("details");
-        details.append(element("summary", `Coverage: ${rules.length} rules × ${progress.sections} sections · ${progress.remaining} checks remaining`));
+        details.append(element("summary", `Coverage: ${rules.length} rules · ${progress.sections} sections · ${progress.remaining} checks remaining`));
+        if (report.compact) details.append(element("p", "By rule covers the applicable sections together. By section covers all relevant rules together.", "hint"));
         details.append(element("p", `${progress.candidates} literal matches · ${progress.exceptions} explained exceptions`, "hint"));
         const select = element("select"), rows = element("div");
         select.setAttribute("aria-label", "Show coverage for rule");
@@ -80,7 +82,13 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
 
     function render() {
         const findings = report?.findings ?? [];
-        start.disabled = busy || !getPreview() || report?.state === "running" && !report.stale;
+        const running = report?.state === "running";
+        pause.hidden = !running;
+        resume.hidden = !report?.resumable || report.stale;
+        pause.disabled = resume.disabled = busy;
+        start.disabled = busy || !getPreview() || running && !report.stale || !resume.hidden;
+        automatic.disabled = busy || running || !!report?.affected && !resume.hidden;
+        if (running) automatic.checked = !!report.automatic;
         fix.disabled = busy || !getPreview() || report?.state !== "complete" || report.stale || !!report.staged ||
             !findings.some(item => item.replacement !== undefined);
         clear.disabled = !report || busy;
@@ -90,13 +98,15 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
         if (signatureNow === signature) return;
         signature = signatureNow;
         const progress = report?.progress;
-        status.textContent = report?.state === "awaitingRebuild" ? "Corrections applied. Validation will restart on rebuild." :
+        status.textContent = report?.state === "awaitingRebuild" ? "Corrections applied. Changed sections will be checked on rebuild." :
             report?.stale ? "The preview or rules changed. Clear these results and validate again." :
+            report?.state === "paused" ? `${report.error ?? "Paused."} ${progress.remaining} checks remaining · ${findings.length} findings` :
             report?.state === "running" ? `${phases[progress.pass]} · batch ${progress.batch} of ${progress.batches}${progress.retry ? ` · retry ${progress.retry}` : ""} · ${findings.length} findings` :
             report?.state === "failed" ? report.error :
             report?.state === "incomplete" ? `Incomplete review · ${progress.remaining} checks outstanding · ${findings.length} findings. Validate again before preparing fixes.` :
             report?.state === "complete" ? `${findings.length ? `${findings.length} findings · ${ranges.size} underlined in the preview` : "No findings in the reviewed ranges"}${report.staged ? ` · ${report.staged} fixes prepared` : ""}` :
-            "Validate rules queues multiple Copilot requests. Use Coverage to inspect results and Clear to stop.";
+            "Validate rules queues multiple Copilot requests. Pause keeps results. Clear discards them.";
+        if (report?.appliedCount) status.textContent += ` · ${report.appliedCount} applied locally`;
         const previous = list.querySelector("details");
         const selectedRule = previous?.querySelector("select")?.value;
         list.replaceChildren();
@@ -146,7 +156,15 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
         });
     }
     start.addEventListener("click", command(async spec => {
-        await api("rule-check-start", { spec });
+        await api("rule-check-start", { spec, automatic: automatic.checked });
+        if (getSpec() === spec) await refresh();
+    }));
+    pause.addEventListener("click", command(async spec => {
+        await api("rule-check-pause", { spec, id: report.id });
+        if (getSpec() === spec) await refresh();
+    }));
+    resume.addEventListener("click", command(async spec => {
+        await api("rule-check-resume", { spec, id: report.id, automatic: automatic.checked });
         if (getSpec() === spec) await refresh();
     }));
     clear.addEventListener("click", command(async spec => {
@@ -189,6 +207,7 @@ export function ruleCheckUI({ $, api, run, element, button, frame, getSpec, getP
         },
         update(next) {
             const changed = JSON.stringify(next) !== JSON.stringify(report);
+            if (next?.id !== report?.id || next?.state !== report?.state) automatic.checked = false;
             if (next?.id !== report?.id) selected = undefined;
             report = next;
             if (changed) paint();

@@ -69,6 +69,14 @@ use `decision` when any finding for the pair has `decision: true`. Supply no
 replacement for a decision. Each `original` must be unique in its inclusive
 line range. For a literal match not covered by a finding, add its `id` and
 `reason` to `exceptions`. An empty `findings` array does not establish coverage.
+For more than 64 pairs, the first pass uses `section: "all"` for each
+rule. For a restricted scope return `appliesTo` (an array of section IDs)
+and `exclusionReason`; omit both for general or uncertain applicability.
+In the section pass use `rule: "applicable"` for each section result and
+actual numbered IDs for findings. Check all `applicableRules` and identify
+any additional relevant rule. Global cross-checks and verification still
+require a result for every rule.
+
 Run `next` again after each report. The helper keeps separate ledgers in the
 same state file and advances to the next selected specification automatically.
 

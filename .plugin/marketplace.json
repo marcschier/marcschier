@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Marc Schier's agent plugins for the GitHub Copilot CLI.",
-    "version": "2.0.0"
+    "version": "2.1.0"
   },
   "plugins": [
     {
@@ -223,7 +223,7 @@
       "name": "opc-rule-review",
       "source": "./skills/opc-rule-review",
       "description": "Review numbered repository rules across selected OPC specifications, verify editorial fixes and optionally audit OPC UA models.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Marc Schier",
         "url": "https://github.com/marcschier"

@@ -183,8 +183,11 @@ Standalone suggestions stay staged until you approve them.
 ## Check a specification against the rules
 
 Use **More tools** → **Rule check** → **Validate rules** once. The canvas
-queues several Copilot requests in the current session. Large specifications
-and rule sets require more requests. **Clear** stops the run and discards its
+queues several Copilot requests in the current session. **Pause** keeps
+completed checks and findings. **Resume** continues the outstanding batch
+if the source and rules still match. The canvas saves progress locally after
+each report. Reopening after an interruption does not grant edit permission
+or start another request. **Close** hides the drawer; **Clear** discards
 results, not edits or proposals already staged.
 
 The canvas reads complete `### RULE-001: Title` blocks in `rules.md`,
@@ -192,11 +195,17 @@ including exceptions after examples. It inventories Markdown and structured
 source files in the selected specification, including unmapped guides,
 conformance text, examples, manifests, profiles and relevant model files.
 It splits Markdown at headings and divides long sections and data files into
-smaller ranges. Uncommitted changes are included. If a source or rule changes
-during the run, rebuild and start a new check.
+smaller ranges. Uncommitted changes are included. If someone changes a source
+or rule outside the check, rebuild and validate the new inputs.
 
-The first pass checks small groups of rules across sections. A second pass
-reads by section without supplying the previous findings. A third compares
+The first pass groups rules by topic. For more than 64 rule/section pairs
+it records one assessment per rule with the applicable sections and reasons
+for exclusions. Uncertain scope stays broad. A literal match or finding
+keeps the section in scope for that rule. The second pass reads each section
+once against its applicable rules, without supplying earlier findings. A
+section verdict covers the group, not each rule separately. Findings always
+identify the actual rule. Smaller reviews retain individual pair verdicts.
+A third pass compares
 requirements, tables, examples and other files. The final pass challenges
 clean results, reviews earlier findings and looks for repeated excerpts.
 These are separate passes in one session, not independent reviewers.
@@ -204,7 +213,9 @@ These are separate passes in one session, not independent reviewers.
 Use **Coverage** to inspect each rule's verdicts and evidence. A compliant
 section needs a matching source excerpt. A rule that doesn't apply needs a
 reason. Missing checks, unsupported excerpts and unaccounted literal matches
-are retried up to twice. If gaps remain, the review is **Incomplete** and
+are retried up to twice. If two successive reports complete no checks, the
+canvas pauses instead of continuing to spend requests. If gaps remain after
+retries, the review is **Incomplete** and
 **Prepare fixes** stays disabled. Complete coverage does not guarantee that
 every semantic violation was detected.
 
@@ -220,9 +231,19 @@ without a guessed highlight.
 changes**. Each includes a note on the counterpart and expected behavior
 checked before proposing the edit. Identical edits are staged once.
 Disputed wording, overlapping corrections and behavior changes stay marked
-**Decision needed**. You choose what to apply. When the preview rebuilds
-after applying rule fixes, the canvas automatically rechecks the publication,
-including cross-references that may be affected elsewhere.
+**Decision needed**. When the preview rebuilds after accepted rule fixes,
+the canvas rechecks changed sections and their affected references. It keeps
+the evidence for unchanged sections.
+
+**Automatically fix rule violations** is separate from **Auto-address local**.
+Check it before **Validate rules** or **Resume** to allow local edits for that
+run. At each verification batch the canvas applies matching, non-conflicting
+single-line wording corrections in authored Markdown. It leaves changes to
+requirements, identifiers, numbers, structure and unresolved decisions for
+review. Automatic writes use the existing undo history and never publish.
+The final targeted recheck is read-only, so a remaining issue cannot start
+another edit cycle. Rebuild to see the updated document. Pausing or closing
+the canvas ends automatic edit permission.
 
 ## Turn a comment thread into a rule
 

@@ -182,8 +182,8 @@ export class ReviewDesk {
         });
     }
 
-    async stageSuggestions(spec, fingerprint, proposals, expectedRulesHash) {
-        const document = await this.ruleDocument(spec);
+    async stageSuggestions(spec, fingerprint, proposals, expectedRulesHash, publication) {
+        const document = await this.ruleDocument(spec, publication);
         check(document.fingerprint === fingerprint, "The publication changed. Read the current change review context.");
         const localHead = await this.localHead(), rulesHash = (await readRules(this.ws.root)).digest;
         check(expectedRulesHash === undefined || expectedRulesHash === rulesHash, "Editorial rules changed. Validate again before preparing fixes.");
@@ -1302,7 +1302,7 @@ For other items report edit (one replacement limited to the original range), rep
             job.state = "applied";
             delete job.pendingWrites;
             await this.ws.save();
-            this.ruleCheck.applied(job);
+            await this.ruleCheck.applied(job);
         });
     }
 

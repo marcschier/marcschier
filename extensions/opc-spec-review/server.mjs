@@ -93,7 +93,7 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                         break;
                     }
                     case "api/build": {
-                        const page = await workspace.build(input.spec);
+                        const page = await workspace.build(input.spec, instanceId);
                         result = { ...page, page: remember(page, input.composing) };
                         break;
                     }
@@ -132,7 +132,13 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                         result.work.owned = !result.work.owner || result.work.owner === instanceId;
                         break;
                     }
-                    case "api/rule-check-start": result = await workspace.review.ruleCheck.start(input.spec, instanceId); break;
+                    case "api/rule-check-start":
+                        await workspace.review.ruleCheck.start(input.spec, instanceId, undefined, { automatic: input.automatic });
+                        break;
+                    case "api/rule-check-pause": await workspace.review.ruleCheck.pause(input.spec, input.id); break;
+                    case "api/rule-check-resume":
+                        await workspace.review.ruleCheck.resume(input.spec, input.id, instanceId, input.automatic);
+                        break;
                     case "api/rule-check-coverage": result = workspace.review.ruleCheck.coverage(input.spec, input.id, input.rule); break;
                     case "api/rule-check-clear": result = await workspace.review.ruleCheck.clear(input.spec); break;
                     case "api/rule-check-fix": result = await workspace.review.ruleCheck.fix(input.spec, input.id); break;

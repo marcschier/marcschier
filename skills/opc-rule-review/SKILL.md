@@ -70,9 +70,13 @@ not through a canvas action. Re-read truncated ranges from the target files.
 Check all assigned cells, not a sample:
 
 1. **By rule:** read the full rule, including qualifications after examples.
-   Search for every occurrence and account for each literal candidate.
+   For grouped checks establish applicability before searching. Exclude
+   sections only with evidence. Account for every literal candidate.
 2. **By section:** read headings, prose, lists, tables, examples and structured
    data in order. Assess the section afresh rather than recycling verdicts.
+   For `applicable` checks give one verdict covering the assigned rules, but
+   identify individual violations by actual rule ID. Read the original rules
+   file when the payload lists titles without full text.
 3. **Cross-document:** trace each contract into definitions, producers,
    consumers, edge cases, conformance data, other selected specs and governing
    editions. Cite both sides of each comparison.

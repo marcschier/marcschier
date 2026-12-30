@@ -4,7 +4,7 @@ export function fixtureReport(request, examples) {
     const findings = [], results = [];
     for (const check of checks) {
         const section = sections.find(part => part.id === check.section);
-        const matches = examples.filter(item => item.rule === check.rule && (check.section === "all" ||
+        const matches = examples.filter(item => (item.rule === check.rule || check.rule === "applicable") && (check.section === "all" ||
             item.file === section.file && item.first >= section.first && item.first <= section.last));
         findings.push(...matches);
         const outcome = matches.some(item => item.decision) ? "decision" : matches.length ? "violation" : "compliant";

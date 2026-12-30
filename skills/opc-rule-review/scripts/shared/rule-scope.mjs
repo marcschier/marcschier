@@ -111,14 +111,29 @@ export function repetitions(run, ruleIds) {
 }
 
 export const instructions = {
+    recheck: "Verify the actual corrections in each assigned section against all rules, including newly introduced issues. Trace the affected references and dependencies, and cite the counterpart checks. Report unresolved issues or decisions. Do not propose another automatic editing cycle.",
     rules: "Review by rule. For each assigned rule search every assigned range, including unchanged content, for ALL occurrences. Check each literal candidate in context; report a finding or explain its exception by candidate ID.",
     sections: "Review independently by section. Read each paragraph, heading, list, table, example and data record in order. Apply every assigned rule, including implicit references, omissions and boundary cases. Do not rely on an earlier pass.",
     cross: "Cross-check each assigned rule across files. Trace governing clauses and editions, definitions, producers, consumers, validation order, distinct error outcomes, inherited requirements, mappings, tables, profiles, schemas, NodeSets and examples. Cite the counterparts checked.",
     verify: "Independently challenge clean results and earlier findings. Search all files for repetitions and variants of each issue. Recheck exceptions, counterexamples and proposed wording against the governing requirements. Report missed occurrences, corrections or unresolved choices. Do not assume silence means compliance.",
 };
 
-// The two local passes traverse the same matrix in different orders. Global checks
-// get one verdict per rule, not a manufactured range in a single document.
+export function sectionBatches(sections, pass = "sections") {
+    const batches = [];
+    let size = 0;
+    for (const section of sections) {
+        if (!batches.length || batches.at(-1).checks.length >= 16 || size + section.size > 24000) {
+            batches.push({ pass, checks: [] });
+            size = 0;
+        }
+        batches.at(-1).checks.push({ rule: "applicable", section: section.id });
+        size += section.size;
+    }
+    return batches;
+}
+
+// Small reviews fit in a single result payload per pass. For larger reviews,
+// collect one scoped verdict per rule and one independent verdict per section.
 export function reviewBatches(rules, sections) {
     const batches = [];
     const add = (pass, group, parts) => {
@@ -140,12 +155,20 @@ export function reviewBatches(rules, sections) {
         if (group.length) result.push(group);
         return result;
     };
-    const ruleGroups = count => groups(rules, count, 16000, rule => rule.text.length);
+    const ordered = rules.toSorted((a, b) => (a.group ?? "").localeCompare(b.group ?? ""));
+    const ruleGroups = count => groups(ordered, count, 16000, rule => rule.text.length);
     const parts = count => groups(sections, count, 24000, section => section.size);
-    const spans = parts(16);
-    for (const group of ruleGroups(4)) for (const span of spans) add("rules", group, span);
+    const compact = rules.length * sections.length > 64;
     const families = ruleGroups(12);
-    for (const span of parts(5)) for (const group of families) add("sections", group, span);
-    for (const pass of ["cross", "verify"]) for (const group of ruleGroups(4)) add(pass, group, [{ id: "all" }]);
+    const whole = [{ id: "all" }];
+    if (compact) {
+        for (const group of families) add("rules", group, whole);
+        batches.push(...sectionBatches(sections));
+    } else {
+        const spans = parts(16);
+        for (const group of ruleGroups(4)) for (const span of spans) add("rules", group, span);
+        for (const span of parts(5)) for (const group of families) add("sections", group, span);
+    }
+    for (const pass of ["cross", "verify"]) for (const group of families) add(pass, group, whole);
     return batches;
 }

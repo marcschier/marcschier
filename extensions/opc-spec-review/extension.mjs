@@ -22,11 +22,13 @@ const actions = [
     ["change_review_context", "Read the current publication fingerprint, authored file paths and editorial rules before staging tracked suggestions.", object({ spec: string }, ["spec"]), input => workspace.review.changeContext(input.spec)],
     ["read_rule_check", "Read the current rule review batch, its exact checks, source ranges, literal matches and rules.",
         object({ id: string, batch: string }, ["id", "batch"]), input => workspace.review.ruleCheck.read(input.id, input.batch)],
-    ["report_rule_check", "Report one batch. Give each assigned rule and section an evidenced verdict. Missing checks are retried.", object({
+    ["report_rule_check", "Report each assigned check once. The canvas applies verified wording only for an explicitly authorized run.", object({
         id: string, batch: string, notes: { type: "string", maxLength: 8000 },
         results: { type: "array", maxItems: 64, items: object({
             rule: string, section: string, outcome: { enum: ["compliant", "notApplicable", "violation", "decision", "unchecked"] },
             evidence: { ...string, maxLength: 2000 }, excerpt: { ...string, maxLength: 500 },
+            appliesTo: { type: "array", minItems: 1, uniqueItems: true, items: string },
+            exclusionReason: { ...string, maxLength: 2000 },
         }, ["rule", "section", "outcome", "evidence"]) },
         exceptions: { type: "array", items: object({ id: string, reason: { ...string, maxLength: 1000 } }, ["id", "reason"]) },
         findings: { type: "array", maxItems: 500, items: object({
