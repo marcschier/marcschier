@@ -1154,6 +1154,50 @@ test("rendered comments, reader position, and question-to-edit flow work through
         await toggleTheme();
         await checkLight();
     });
+    await t.test("switching specifications retains the PR and renders the selected part of a multi-document diff", async () => {
+        const spec = "WoT-Binding", file = `source/${spec}/spec.md`, previous = workspace.command;
+        const source = path.join(root, "source", spec), docs = path.join(root, "_work", "docs", spec);
+        await mkdir(source, { recursive: true });
+        await writeFile(path.join(source, "manifest.json"), JSON.stringify({ output: { sts: "artifacts/second.xml" } }));
+        await writeFile(path.join(root, file), "Second part");
+        const checked = [];
+        workspace.command = async (program, args) => {
+            if (program === "git" && args[0] === "cat-file") {
+                checked.push(args.at(-1));
+                return "";
+            }
+            if (program !== "dotnet" || args[args.indexOf("--spec") + 1] !== spec) return previous(program, args);
+            const out = args[args.indexOf("--out") + 1];
+            if (args[1] === "html") {
+                await writeFile(path.join(docs, "index.html"), '<body><p id="part">Second part</p></body>');
+                await writeFile(path.join(docs, "second.stsmap.json"), JSON.stringify({ schema: 1, map: { part: { file, line: 1 } } }));
+            } else if (args[1] === "build") {
+                await mkdir(out);
+                for (const name of ["companion.xml", "second.xml"]) await writeFile(path.join(out, name), "<standard/>");
+            } else if (args[1] === "publish") {
+                await mkdir(path.join(out, spec), { recursive: true });
+                await writeFile(path.join(out, spec, "diff.html"), "<body><ins>Second part</ins></body>");
+            } else assert.fail(`Unexpected command ${args[1]}`);
+            return "";
+        };
+        const select = value => evaluate(`(() => {
+            const picker = document.getElementById('spec');
+            picker.value = '${value}'; picker.dispatchEvent(new Event('change'));
+        })()`);
+        try {
+            await select(spec);
+            await until(() => evaluate(`!!${doc}?.getElementById('part') && !document.getElementById('pr-base-diff').disabled`));
+            assert.equal(await evaluate("document.getElementById('pr-tools').textContent"), "PR #9");
+            assert.equal(workspace.review.snapshot(spec).drafts.length, 0);
+            await viewMode("base");
+            await until(() => evaluate(`document.getElementById('pr-base-document').contentDocument?.querySelector('ins')?.textContent === 'Second part'`));
+            assert.deepEqual(checked, [`${"a".repeat(40)}^{commit}`, `${"a".repeat(40)}:artifacts/second.xml`]);
+            const nextRender = renders + 1;
+            await select("Demo");
+            await loaded(nextRender);
+            assert.equal(await evaluate("document.getElementById('pr-tools').textContent"), "PR #9");
+        } finally { workspace.command = previous; }
+    });
     await t.test("appearance is restored on a new canvas server with a different origin", async () => {
         await toggleTheme();
         await checkDark();

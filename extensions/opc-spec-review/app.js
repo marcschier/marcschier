@@ -654,7 +654,8 @@ $("spec").addEventListener("change", run(async () => {
     $("paper").hidden = frame.hidden = true; $("welcome").hidden = false;
     $("source").value = ""; $("source").disabled = true; $("ask").disabled = $("rewrite").disabled = $("manual").disabled = true;
     $("preview-status").textContent = "Build this specification to edit";
-    await review.update(true); await review.loadRemote();
+    await review.update(true);
+    try { if (linkedPR) await build(); } finally { await review.loadRemote(); }
 }));
 $("rewrite").addEventListener("click", run(() => requestEdit(false)));
 $("ask").addEventListener("click", run(askSelection));

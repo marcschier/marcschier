@@ -17,7 +17,11 @@ checkout at its head so the preview shows the right revision. Link the PR to
 see its existing discussion. If you need to post from the canvas, use the PR's
 head branch; see [Placement and GitHub limits](#placement-and-github-limits).
 Open the PR dialog from the upper-right button. It shows **No PR linked** or
-the linked number, such as **PR #42**.
+the linked number, such as **PR #42**. Switching specifications in the same
+checkout and branch keeps the linked PR and builds the selected preview.
+Drafts, proposed changes and review progress stay with each specification.
+If older reviews link to different PRs, the canvas keeps those links separate.
+Link an unassigned specification explicitly in that case.
 
 The checkout needs Git, the .NET SDK, and the repository's pinned
 `Opc.Ua.SpecificationPublisher` tool. Run `dotnet tool restore` at the repository
@@ -141,8 +145,10 @@ redline, deletions are struck through and additions are underlined. Choose
 which shows proposed edits. Select text and use **New comment** or Ctrl+Alt+M
 on either side of the redline. Deleted and mixed passages retain their quote
 and base revision; they don't point at guessed current text. You can't edit
-source directly in this view. It needs a local copy of the base commit and that commit's
-published STS artifact.
+source directly in this view. It needs a local copy of the base commit and
+that commit's published STS artifact. When the Publisher builds multiple
+parts together, the canvas uses `output.sts` in the selected specification's
+manifest to identify its artifact and retains the other parts for cross-references.
 
 The comment pane remembers its view, filter, and sort order for each
 specification. Choose document order, newest first, or oldest first.

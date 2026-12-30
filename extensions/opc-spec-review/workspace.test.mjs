@@ -630,6 +630,74 @@ async function reviewFixture(t) {
     return { ...data, desk: workspace.review, pr, calls, threads, conversation };
 }
 
+test("a checkout's PR follows new and previously reviewed specs without sharing drafts or overriding other links", async t => {
+    const { workspace, desk, make, pr, root, calls } = await reviewFixture(t);
+    workspace.specs.push({ name: "Second" }, { name: "Third" });
+    await desk.saveDraft(await make("requirement"));
+    desk.record("Second").preferences = { sort: "newest" };
+    await desk.link("Demo");
+    assert.equal(desk.snapshot("Second").pr?.id, pr.id);
+    assert.equal(desk.snapshot("Third").pr?.id, pr.id);
+    assert.equal(desk.snapshot("Second").preferences.sort, "newest");
+    assert.deepEqual(desk.snapshot("Second").drafts, []);
+    assert.equal(desk.snapshot("Second").needsRefresh, true);
+    assert.equal((await desk.refresh("Second")).needsRefresh, false);
+    assert.equal(desk.snapshot("Demo").drafts.length, 1);
+    assert.deepEqual(calls, []);
+
+    const state = JSON.parse(await readFile(workspace.stateFile, "utf8"));
+    state.reviews.Second.pr = null;
+    delete state.reviews.Third;
+    const reopen = () => new ReviewWorkspace(root, workspace.branch, workspace.send, workspace.specs,
+        workspace.stateFile, structuredClone(state)).review;
+    assert.equal(reopen().snapshot("Second").pr?.id, pr.id, "legacy stores can have unlinked records");
+    state.reviews.Second.pr = { ...pr, id: "PR10", number: 10 };
+    const mixed = reopen();
+    assert.equal(mixed.snapshot("Demo").pr.id, pr.id);
+    assert.equal(mixed.snapshot("Second").pr.id, "PR10");
+    assert.equal(mixed.snapshot("Third").pr, null, "never guess between different PRs");
+});
+
+test("a multi-document Publisher build uses the selected spec's declared STS and keeps companion inputs", async t => {
+    const { workspace, desk, pr, root } = await reviewFixture(t);
+    const spec = "WoT-PubSub", base = "b".repeat(40);
+    Object.assign(pr, { base: "release", baseHead: base });
+    workspace.specs.push({ name: spec });
+    const folder = path.join(root, "source", spec);
+    await mkdir(folder);
+    const manifest = path.join(folder, "manifest.json");
+    await writeFile(manifest, JSON.stringify({ output: { sts: "artifacts/OPC-10100-2.xml" } }));
+    await desk.link(spec);
+    const before = workspace.command, checked = [];
+    let includeSelected = true;
+    workspace.command = async (program, args) => {
+        if (program === "git" && args[0] === "cat-file") { checked.push(args.at(-1)); return ""; }
+        if (program !== "dotnet") return before(program, args);
+        assert.equal(args[args.indexOf("--spec") + 1], spec);
+        const out = args[args.indexOf("--out") + 1];
+        if (args[1] === "build") {
+            await mkdir(out);
+            await writeFile(path.join(out, "OPC-10101-4.xml"), "companion");
+            if (includeSelected) await writeFile(path.join(out, "OPC-10100-2.xml"), "selected");
+        } else {
+            assert.equal(args[args.indexOf("--baseline-tag") + 1], base);
+            assert.equal(await readFile(path.join(args[args.indexOf("--in") + 1], "OPC-10101-4.xml"), "utf8"), "companion");
+            await mkdir(path.join(out, spec), { recursive: true });
+            await writeFile(path.join(out, spec, "diff.html"), "selected redline");
+        }
+        return "";
+    };
+    const comparison = await workspace.buildBaseDiff(spec);
+    assert.equal(comparison.relative, "WoT-PubSub/diff.html");
+    assert.deepEqual(checked, [`${base}^{commit}`, `${base}:artifacts/OPC-10100-2.xml`]);
+    includeSelected = false;
+    await assert.rejects(workspace.buildBaseDiff(spec), /WoT-PubSub.*OPC-10100-2\.xml/);
+    assert.equal(checked.length, 3, "the companion is not the selected document even if it is the only XML");
+    includeSelected = true;
+    await writeFile(manifest, "{}");
+    await assert.rejects(workspace.buildBaseDiff(spec), /output\.sts/);
+});
+
 test("comment capture and restaging are local; a re-anchor keeps the original audit range", async t => {
     const { desk, make, workspace, sends, calls, refreshPreview, file, root, content } = await reviewFixture(t);
     const first = await desk.saveDraft(await make("requirement"));

@@ -390,7 +390,7 @@ export class ReviewWorkspace {
     }
     async buildBaseDiff(name) {
         return this.exclusive(async () => {
-            const record = this.review.record(name, false);
+            const record = this.review.record(name);
             check(record?.pr, "Link a pull request before comparing its base.");
             const options = { open: false, allowBranchAlias: true };
             const pr = await this.review.live(record, options);
@@ -408,13 +408,23 @@ export class ReviewWorkspace {
             try {
                 const artifacts = path.join(directory, "artifacts"), docs = path.join(directory, "docs");
                 await this.command("dotnet", ["Opc.Ua.SpecificationPublisher", "build", "--spec", name, "--out", artifacts]);
-                const files = (await readdir(artifacts)).filter(file => file.endsWith(".xml"));
-                check(files.length === 1, "Expected one Publisher document to compare against the PR base.");
+                // --spec also builds companion parts. Keep the entire set for cross-references.
+                const manifest = await json(await contained(this.root, path.join("source", name, "manifest.json")));
+                const files = (await readdir(artifacts, { withFileTypes: true }))
+                    .filter(entry => entry.isFile() && /\.xml$/i.test(entry.name)).map(entry => entry.name);
+                const sts = manifest.output?.sts;
+                check(sts !== undefined || files.length === 1,
+                    `${name}: Publisher produced ${files.length} XML files. Set output.sts in the manifest to identify the document.`);
+                const artifact = sts === undefined ? `artifacts/${files[0]}` : sts;
+                check(typeof artifact === "string" && !path.isAbsolute(artifact) && !artifact.includes(":") &&
+                    !artifact.split(/[\\/]/).includes("..") && /\.xml$/i.test(artifact), `${name}: invalid output.sts in the manifest.`);
+                const relative = path.posix.normalize(artifact.replaceAll("\\", "/"));
+                check(files.includes(path.posix.basename(relative)), `${name}: Publisher did not produce ${relative}.`);
                 try {
-                    await this.command("git", ["cat-file", "-e", `${base}:artifacts/${files[0]}`]);
+                    await this.command("git", ["cat-file", "-e", `${base}:${relative}`]);
                 } catch (error) {
                     if (typeof error.code !== "number") throw error;
-                    throw new Error("The PR base has no committed Publisher artifact for this specification. No redline can be shown for this base.");
+                    throw new Error(`${name}: the PR base has no committed Publisher artifact at ${relative}.`);
                 }
                 await this.command("dotnet", ["Opc.Ua.SpecificationPublisher", "publish", "--spec", name,
                     "--in", artifacts, "--out", docs, "--diff", "--baseline-tag", base, "--no-source-links"]);

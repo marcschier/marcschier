@@ -86,13 +86,24 @@ export class ReviewDesk {
         this.github = new GitHubReview(workspace);
         this.remote = new Map();
         this.refreshGeneration = new Map();
+        this.shareLink();
+    }
+
+    shareLink() {
+        // Older stores can contain independent links. Only inherit an unambiguous checkout PR.
+        const records = Object.values(this.ws.state.reviews);
+        const links = records.map(record => record.pr).filter(Boolean);
+        const [first] = links;
+        this.checkoutPR = first && links.every(pr => pr.id === first.id && prKey(pr) === prKey(first) && pr.base === first.base)
+            ? first : null;
+        if (this.checkoutPR) for (const record of records) record.pr ??= this.checkoutPR;
     }
 
     record(spec, create = true) {
         this.ws.spec(spec);
         if (!own(this.ws.state.reviews, spec) && create) {
             Object.defineProperty(this.ws.state.reviews, spec, {
-                enumerable: true, value: { pr: null, suggested: false, drafts: [], batches: [], submissions: [] },
+                enumerable: true, value: { pr: this.checkoutPR, suggested: false, drafts: [], batches: [], submissions: [] },
             });
         }
 
@@ -568,7 +579,7 @@ export class ReviewDesk {
     }
 
     async discover(spec) {
-        const record = this.record(spec, false);
+        const record = this.record(spec);
         const pr = record?.pr
             ? await this.live(record, { open: false, allowBranchAlias: true })
             : await this.github.pull(null, { open: false });
@@ -584,11 +595,12 @@ export class ReviewDesk {
             if (!record.pr) {
                 const head = (await this.ws.command("git", ["rev-parse", "HEAD"])).trim();
                 check(head === pr.head, "Check out or sync the PR head before linking. Drafts are retained.");
-                record.pr = { ...pr, linkedRevision: revision(pr) };
                 const owner = prKey(pr);
                 for (const other of Object.values(this.ws.state.reviews)) {
                     if (other !== record && other.pr && prKey(other.pr) === owner) check(other.pr.id === pr.id, "Conflicting PR identities.");
                 }
+                record.pr = { ...pr, linkedRevision: revision(pr) };
+                this.shareLink();
                 await this.ws.save();
             }
             return { pr };
@@ -653,7 +665,7 @@ export class ReviewDesk {
     }
 
     async refresh(spec) {
-        const record = this.record(spec, false);
+        const record = this.record(spec);
         if (!record?.pr) return this.snapshot(spec);
         const generation = (this.refreshGeneration.get(spec) ?? 0) + 1;
         this.refreshGeneration.set(spec, generation);
@@ -720,7 +732,8 @@ export class ReviewDesk {
             ruleRequest: target.rule && { id: target.rule.id, previous: target.rule.previous },
             proposedRule: item.rule && ruleText(target.rule.id, item.rule),
         })) }));
-        return { pr: remote?.pr ?? local?.pr ?? null, stale: remote?.stale ?? null, needsRefresh: !!local?.pr && !remote,
+        const linked = local?.pr ?? this.checkoutPR;
+        return { pr: remote?.pr ?? linked, stale: remote?.stale ?? null, needsRefresh: !!linked && !remote,
             work: this.work.status(spec),
             preferences: local?.preferences,
             drafts: (local?.drafts ?? []).map(({ anchor, originalAnchor, ...item }) => ({
