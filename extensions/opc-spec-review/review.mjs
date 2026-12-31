@@ -580,30 +580,64 @@ export class ReviewDesk {
 
     async discover(spec) {
         const record = this.record(spec);
-        const pr = record?.pr
-            ? await this.live(record, { open: false, allowBranchAlias: true })
-            : await this.github.pull(null, { open: false });
-        return { pr };
+        if (record.pr) return { pr: await this.live(record, { open: false, allowBranchAlias: true }) };
+        const choices = await this.ws.matchingPRs();
+        return choices.length === 1 ? { pr: choices[0] } : { pr: null, choices };
     }
 
-    async link(spec, target) {
+    async autoLink(spec, sessionTarget) {
+        const record = this.record(spec);
+        if (record.pr) return { pr: record.pr };
+        if (Object.values(this.ws.state.reviews).some(other => other.pr))
+            return { pr: null, reason: "This checkout has reviews for different PRs. Link the intended PR explicitly." };
+        const target = await sessionTarget?.();
+        if (target) return this.link(spec, target);
+        const discovered = await this.discover(spec);
+        if (!discovered.pr) return discovered;
+        const { repo, number } = discovered.pr;
+        return this.link(spec, { repo, pr: number }, discovered.pr);
+    }
+
+    async checkoutStatus(pr, checkoutHead) {
+        if (pr.head === checkoutHead) return { ...pr, checkoutHead, relation: "matched" };
+        let relation = "unknown", ahead, behind;
+        if ([checkoutHead, pr.head].every(sha => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))) {
+            try {
+                const counts = await this.ws.command("git", ["--no-lazy-fetch", "rev-list", "--left-right", "--count",
+                    `${checkoutHead}...${pr.head}`, "--"]);
+                check(/^\d+\s+\d+$/.test(counts.trim()), "Git returned invalid PR comparison counts.");
+                [ahead, behind] = counts.trim().split(/\s+/).map(Number);
+                if (ahead || behind) relation = ahead && behind ? "diverged" : ahead ? "ahead" : "behind";
+            } catch (error) {
+                // An unfetched PR head is still suitable for reading the discussion.
+                if (error.code !== 128) throw error;
+            }
+        }
+        return { ...pr, checkoutHead, relation, ahead, behind, readOnly: true };
+    }
+
+    async link(spec, target, discovered) {
         return this.ws.exclusive(async () => {
             const record = this.record(spec);
             const pr = await this.github.pull(target, { allowBranchAlias: !!target });
             check(pr, "No matching open PR was found. Your comment drafts are unchanged.");
-            check(!record.pr || prKey(record.pr) === prKey(pr), "These drafts are bound to a different PR. Open that review in its own checkout/session.");
+            check(!record.pr || prKey(record.pr) === prKey(pr) && record.pr.id === pr.id && record.pr.base === pr.base,
+                "These drafts are bound to a different PR or base. Open that review in its own checkout/session.");
+            const head = await this.localHead();
+            if (discovered) check(pr.headRef === discovered.headRef && (pr.headRef === this.ws.branch || head === pr.head ||
+                discovered.tracked && await this.ws.trackedBranch() === pr.headRef),
+                "The matching branch or commit changed during discovery. Select the PR explicitly.");
+            const status = await this.checkoutStatus(pr, head);
             if (!record.pr) {
-                const head = (await this.ws.command("git", ["rev-parse", "HEAD"])).trim();
-                check(head === pr.head, "Check out or sync the PR head before linking. Drafts are retained.");
                 const owner = prKey(pr);
                 for (const other of Object.values(this.ws.state.reviews)) {
                     if (other !== record && other.pr && prKey(other.pr) === owner) check(other.pr.id === pr.id, "Conflicting PR identities.");
                 }
-                record.pr = { ...pr, linkedRevision: revision(pr) };
+                record.pr = { ...status, linkedRevision: revision(pr) };
                 this.shareLink();
                 await this.ws.save();
             }
-            return { pr };
+            return { pr: status };
         });
     }
 
@@ -612,6 +646,10 @@ export class ReviewDesk {
         const pr = await this.github.pull({ repo: record.pr.repo, pr: record.pr.number }, { open, allowBranchAlias });
         check(prKey(pr) === prKey(record.pr) && pr.id === record.pr.id && pr.base === record.pr.base,
             "The linked PR identity or base branch changed. Open the correct review checkout.");
+        if (!allowBranchAlias) {
+            check(!pr.readOnly && await this.localHead() === pr.head,
+                "GitHub writes require the PR branch and matching head. Refresh GitHub or sync with the PR.");
+        }
         return pr;
     }
 
@@ -674,14 +712,15 @@ export class ReviewDesk {
             const pr = await this.live(record, readOptions);
             const discussion = await this.github.discussion(pr);
             const checkoutHead = await this.localHead();
+            const status = await this.checkoutStatus(pr, checkoutHead);
             await this.pin(pr, discussion.threads, checkoutHead);
             const latest = await this.live(record, readOptions);
-            check(revision(latest) === revision(pr) && latest.headRef === pr.headRef && latest.readOnly === pr.readOnly,
-                "The PR changed during refresh. Try again.");
+            check(revision(latest) === revision(pr) && latest.headRef === pr.headRef && latest.readOnly === pr.readOnly &&
+                await this.localHead() === checkoutHead, "The PR changed during refresh. Try again.");
             await this.ws.exclusive(async () => {
                 if (this.refreshGeneration.get(spec) !== generation) return;
-                if (!latest.readOnly && this.reconcile(record, discussion)) await this.ws.save();
-                this.remote.set(spec, { ...discussion, pr: { ...latest, checkoutHead }, stale: null });
+                if (!status.readOnly && this.reconcile(record, discussion)) await this.ws.save();
+                this.remote.set(spec, { ...discussion, pr: { ...status, ...latest, readOnly: status.readOnly }, stale: null });
             });
         } catch (error) {
             if (this.refreshGeneration.get(spec) === generation)
@@ -734,6 +773,7 @@ export class ReviewDesk {
         })) }));
         const linked = local?.pr ?? this.checkoutPR;
         return { pr: remote?.pr ?? linked, stale: remote?.stale ?? null, needsRefresh: !!linked && !remote,
+            syncPending: this.ws.state.requests.some(item => item.kind === "sync-pr" && item.status === "queued"),
             work: this.work.status(spec),
             preferences: local?.preferences,
             drafts: (local?.drafts ?? []).map(({ anchor, originalAnchor, ...item }) => ({

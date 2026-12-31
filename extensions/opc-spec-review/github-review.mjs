@@ -37,14 +37,16 @@ export class GitHubReview {
     }
 
     async pull(target, { open = true, allowBranchAlias = false } = {}) {
-        const origin = await this.ws.github();
         if (!target) {
-            const { pr } = await this.ws.prInfo();
+            const choices = await this.ws.matchingPRs();
+            check(choices.length <= 1, "Multiple pull requests match this worktree. Select a PR or enter its URL.");
+            const [pr] = choices;
             if (!pr) return null;
-            target = { repo: origin, pr: pr.number };
+            target = { repo: pr.repo, pr: pr.number };
         } else if (typeof target === "string") {
             target = parseTarget(target);
         }
+        const origin = await this.ws.github();
         check(target.pr, "Enter a full GitHub PR URL, including its number.");
         const data = await this.ws.api(`repos/${target.repo}/pulls/${target.pr}`);
         const pr = { repo: data.base.repo.full_name, number: data.number, id: data.node_id, title: data.title, url: data.html_url,

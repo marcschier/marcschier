@@ -5,7 +5,7 @@ import { ruleCheckUI } from "./rule-check-ui.js";
 const $ = id => document.getElementById(id);
 const token = location.pathname.split("/")[1];
 const base = `/${token}/`;
-let state, preview, selected, draftsSignature = "", currentSpec, busy = false;
+let state, preview, selected, draftsSignature = "", currentSpec, busy = false, pendingSync;
 let renderedPreview, renderedSpec, restorePosition;
 const readerPositions = new Map();
 const frame = $("document");
@@ -260,6 +260,8 @@ async function refresh() {
     const spec = currentSpec;
     const next = await api("status", { spec });
     if (spec !== currentSpec) return;
+    pendingSync ??= next.requests.find(item => item.kind === "sync-pr" && item.status === "queued")?.id;
+    const sync = pendingSync && next.requests.find(item => item.id === pendingSync && item.status !== "queued");
     state = next;
     $("repository").textContent = `${state.root} | ${state.branch}`;
     $("undo").disabled = !state.undoAvailable;
@@ -277,6 +279,14 @@ async function refresh() {
     updateBaseDiffToggle();
     const signature = JSON.stringify(state.requests);
     if (signature !== draftsSignature) { draftsSignature = signature; await renderDrafts(); }
+    if (sync) {
+        pendingSync = undefined;
+        await review.loadRemote(true);
+        if (sync.status !== "completed") notice(sync.message ?? "Sync failed. See Activity.", true);
+        else if (inlineEdit || review.hasUnsaved() || busy || $("tracked-dialog").open || !baseDiffFrame.hidden || spec !== currentSpec)
+            notice("Worktree synchronized. Rebuild HTML when you are ready to refresh this view.");
+        else await build();
+    }
 }
 async function build() {
     if (busy) return;
@@ -588,6 +598,7 @@ const tracked = trackedUI({ $, api, run, element, button, notice, frame, diff, c
     refresh: () => review.update(true), getSpec: () => currentSpec,
     ready: fingerprint => !!preview && renderedPreview === preview && preview.fingerprint === fingerprint });
 const review = reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame,
+    syncQueued: id => { pendingSync = id; },
     getPreview: activePage, canEdit: () => !!preview && preview === renderedPreview && baseDiffFrame.hidden,
     getSpec: () => currentSpec, tab, diff, rebuild: build, requestCard,
     beforeRender: tracked.clear, afterRender: () => { tracked.repaint(); ruleCheck.repaint(); },
@@ -762,5 +773,5 @@ run(async () => {
         } finally { polling = false; }
     }, 1800);
     await review.update();
-    try { await build(); } finally { await review.loadRemote(); }
+    try { await build(); } finally { await review.autoLink(); }
 })();

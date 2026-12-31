@@ -59,8 +59,8 @@ session = await joinSession({
     canvases: [createCanvas({
         id: "opc-spec-review",
         displayName: "OPC specification review",
-        description: "Review publisher-rendered specifications and figures, propose source edits, and work with GitHub PR comments.",
-        inputSchema: object({ spec: string }),
+        description: "Review publisher-rendered specifications and figures with GitHub PR comments. Pass the session's associated PR URL as prUrl when known.",
+        inputSchema: object({ spec: string, prUrl: string }),
         actions: actions.map(([name, description, inputSchema, handler]) => ({
             name, description, inputSchema,
             handler: async ctx => {
@@ -76,7 +76,16 @@ session = await joinSession({
             workspace.spec(spec);
             let panel = panels.get(ctx.instanceId);
             if (!panel) {
-                panel = await startServer(workspace, spec, ctx.instanceId);
+                const sessionTarget = async () => {
+                    if (ctx.input?.prUrl) return ctx.input.prUrl;
+                    const metadata = await ctx.session?.rpc?.metadata?.snapshot?.();
+                    const remote = metadata?.remoteMetadata;
+                    if (remote?.pullRequestNumber) {
+                        const { owner, name } = remote.repository;
+                        return `https://github.com/${owner}/${name}/pull/${remote.pullRequestNumber}`;
+                    }
+                };
+                panel = await startServer(workspace, spec, ctx.instanceId, undefined, sessionTarget);
                 panels.set(ctx.instanceId, panel);
             }
             return { title: "OPC specification review", url: panel.url, status: "Local drafts; GitHub writes require explicit actions" };

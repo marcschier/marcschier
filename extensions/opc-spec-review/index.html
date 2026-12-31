@@ -131,6 +131,8 @@
     <div class="pr-dialog-heading"><h2 id="pr-heading">Pull request</h2><button id="close-pr" title="Close the pull request dialog." autofocus>Close</button></div>
     <p id="pr-info" class="hint">Address local drafts without a PR, or link an open PR to share a review.</p>
     <div id="pr-unlinked">
+      <label id="pr-choice-label" for="pr-choice" hidden>Multiple pull requests match this worktree. Choose one to link.</label>
+      <select id="pr-choice" hidden></select>
       <label for="pr-target">Pull request URL (optional for discovery)</label>
       <input id="pr-target" type="url" placeholder="https://github.com/owner/repo/pull/42">
       <div class="inline"><button id="link-pr" title="Link the current review to an existing GitHub pull request.">Link existing PR</button><button id="open-pr" title="Choose a base branch for a new draft pull request.">Open draft PR</button></div>
@@ -139,7 +141,10 @@
         <button id="prepare-pr" title="Check which commits the draft pull request would include.">Review commits</button>
       </div>
     </div>
-    <div class="inline pr-actions"><span id="pr-linked" hidden><button id="refresh-comments" title="Reload the discussion and verify pending GitHub actions.">Refresh GitHub</button></span>
+    <div class="inline pr-actions"><span id="pr-linked" hidden>
+      <button id="refresh-comments" title="Reload the discussion and verify pending GitHub actions.">Refresh GitHub</button>
+      <button id="sync-pr" title="Ask this session to synchronize the current worktree without discarding local work." hidden>Sync with PR...</button>
+    </span>
       <button id="stage-review" title="Mark open drafts for possible PR submission without posting them." hidden>Stage local drafts</button>
       <button id="submit-review" title="Review staged drafts and their GitHub placement before posting." hidden>Post feedback...</button>
       <button id="post-note" title="Share a local comment as a GitHub conversation note, without inline placement." hidden>Post conversation note...</button>

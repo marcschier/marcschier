@@ -47,7 +47,7 @@ export function rangeFor(node, quote) {
 }
 
 export function reviewUI({ $, api, run, element, button, link, confirmAction, notice, frame, getPreview, canEdit, getSpec, tab, requestCard,
-    beforeRender, afterRender, onSnapshot, editInPlace, editingInPlace, openSource, reviewChange }) {
+    beforeRender, afterRender, onSnapshot, editInPlace, editingInPlace, openSource, reviewChange, syncQueued }) {
     let snapshot, signature = "", conversationSignature = "", active, selection, editingAnchor, composerAnchor, listMode = false, focusOrigin;
     let mountedDoc, resizeObserver, contextSelection, marks = [], request = 0, remoteRequest = 0;
     const checked = new Set(), replyInputs = new Map(), questionInputs = new Map();
@@ -62,7 +62,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         const command = $("selection-comment");
         command.hidden = !id;
     }
-    const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.pr.readOnly && !snapshot.stale && !snapshot.needsRefresh;
+    const prOpen = () => snapshot?.pr?.state === "open" && !snapshot.pr.readOnly && !snapshot.stale && !snapshot.needsRefresh && !snapshot.syncPending;
     const batchEligible = (thread, open) => !thread.resolved && (thread.local
         ? !thread.conversation && !thread.remote && ["draft", "staged"].includes(thread.state)
         : open && !!thread.rootId);
@@ -178,7 +178,10 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     }
     function prInfo() {
         const pr = snapshot?.pr;
-        $("publish").disabled = !!pr?.readOnly;
+        $("publish").disabled = !!pr && !prOpen();
+        $("sync-pr").hidden = !pr || pr.state !== "open" || !!snapshot.stale || snapshot.needsRefresh ||
+            !pr.checkoutHead || pr.checkoutHead === pr.head;
+        $("sync-pr").disabled = !!snapshot?.syncPending;
         $("pr-unlinked").hidden = !!pr; $("pr-linked").hidden = !pr;
         $("pr-tools").textContent = pr ? `PR #${pr.number}` : "No PR linked";
         $("pr-tools").title = pr ? `Open pull request actions for ${pr.repo} #${pr.number}.` :
@@ -187,13 +190,22 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         info.replaceChildren();
         if (pr) {
             const checkoutHead = pr.checkoutHead ?? pr.head;
+            const comparison = {
+                ahead: `Ahead of the PR by ${pr.ahead} unpublished ${pr.ahead === 1 ? "commit" : "commits"}.`,
+                behind: `Behind the PR by ${pr.behind} ${pr.behind === 1 ? "commit" : "commits"}.`,
+                diverged: `Diverged: ${pr.ahead} ahead and ${pr.behind} behind the PR.`,
+                unknown: "The commits differ. Fetch the PR head to compare history.",
+            };
             const readOnlyHint = checkoutHead === pr.head
-                ? "Use the PR branch to post, resolve threads, or publish source edits."
-                : `PR head is ${pr.head.slice(0, 12)}. GitHub inline comments appear in All threads only until this checkout matches it.`;
+                ? "This worktree uses a different branch. Use the PR branch for GitHub writes."
+                : `${comparison[pr.relation] ?? "Different revisions."} PR head: ${pr.head.slice(0, 12)}. Local review and PR base diff remain available. Inline placement and GitHub writes are disabled.`;
             info.append(link(`#${pr.number} ${pr.title}`, pr.url), element("p",
                 snapshot.stale ? `GitHub refresh failed: ${snapshot.stale}. Showing last known state.` :
-                    pr.readOnly ? `Read-only checkout at ${checkoutHead.slice(0, 12)}. ${readOnlyHint}` :
-                        pr.state === "closed" ? "This PR is closed; its threads are read-only." : `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
+                    pr.state === "closed" ? "This PR is closed; its threads are read-only." :
+                    snapshot.needsRefresh ? "Refresh GitHub to verify this checkout." :
+                    pr.readOnly ? `GitHub read-only at ${checkoutHead.slice(0, 12)}. ${readOnlyHint}` :
+                        `Linked to ${pr.repo} · ${pr.head.slice(0, 12)}`, "hint"));
+            if (snapshot.syncPending) info.append(element("p", "Sync requested. See Activity for the result.", "hint"));
         } else info.textContent = "Address local drafts without a PR, or link an open PR to share a review.";
     }
 
@@ -717,6 +729,30 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
         await update(force === true);
         if (value.stale) notice(`GitHub refresh failed: ${value.stale}. Local drafts are unchanged.`, true);
     }
+    function choosePR(choices) {
+        const picker = $("pr-choice");
+        picker.replaceChildren(new Option("Choose a pull request...", ""));
+        for (const pr of choices) picker.add(new Option(`#${pr.number}: ${pr.title} (${pr.headRef} → ${pr.base})`, pr.url));
+        picker.hidden = $("pr-choice-label").hidden = false;
+        if (!$("pr-panel").open) $("pr-panel").showModal();
+        picker.focus();
+    }
+    async function autoLink() {
+        const spec = getSpec();
+        if (!snapshot?.pr) {
+            try {
+                const result = await call("review-auto-link");
+                if (getSpec() !== spec) return;
+                if (result.choices?.length) { choosePR(result.choices); return; }
+                if (result.reason) notice(result.reason);
+                if (!result.pr) return;
+            } catch (error) {
+                notice(`Automatic PR linking unavailable: ${error.message} Local review is still available.`, true);
+                return;
+            }
+        }
+        await loadRemote(true);
+    }
     async function address(all, keys = [...checked]) {
         const open = prOpen(), revision = open ? rev(snapshot.pr) : null;
         const scope = open ? "comments" : "local drafts";
@@ -802,16 +838,32 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
     });
     $("close-pr").addEventListener("click", () => $("pr-panel").close());
     $("refresh-comments").addEventListener("click", run(loadRemote));
+    $("pr-choice").addEventListener("change", () => { $("pr-target").value = $("pr-choice").value; });
+    $("sync-pr").addEventListener("click", run(async () => {
+        const spec = getSpec(), pr = snapshot.pr;
+        if (!await confirmAction("Sync this worktree with the PR?",
+            `Ask this session to fetch ${pr.repo} #${pr.number} and fast-forward only if the worktree is clean and behind. ` +
+            `If you have local changes or unpublished commits, the session must ask before reconciling them. Nothing is pushed. ` +
+            `Local: ${pr.checkoutHead.slice(0, 12)} · PR: ${pr.head.slice(0, 12)}.`) || spec !== getSpec()) return;
+        const request = await call("operation", { kind: "sync-pr", confirm: true, prId: pr.id, revision: rev(pr), checkoutHead: pr.checkoutHead });
+        syncQueued(request.id);
+        await update(true);
+        notice("Sync requested in this session. Review drafts are retained.");
+    }));
     $("link-pr").addEventListener("click", run(async () => {
+        const spec = getSpec();
         let target = $("pr-target").value.trim();
         if (!target) {
-            const { pr } = await call("review-discover");
+            const { pr, choices } = await call("review-discover");
+            if (spec !== getSpec()) return;
+            if (choices?.length) { choosePR(choices); return; }
             if (!pr) { notice("No matching open PR was found. Your drafts are still local."); return; }
             target = pr.url;
         }
-        if (!await confirmAction("Link this pull request?", `${target}\nNothing will be posted.`)) return;
+        if (!await confirmAction("Link this pull request?", `${target}\nNothing will be posted.`) || spec !== getSpec()) return;
         await call("review-link", { target });
-        await loadRemote(); notice("Pull request linked. Drafts are still local.");
+        await loadRemote();
+        if (!snapshot.stale) notice("Pull request linked. Drafts are still local.");
     }));
     $("open-pr").addEventListener("click", run(async () => {
         const plan = await call("review-open");
@@ -875,7 +927,7 @@ export function reviewUI({ $, api, run, element, button, link, confirmAction, no
 
     return {
         redraw() { render(true); },
-        update, loadRemote, noteSelection,
+        update, loadRemote, autoLink, noteSelection,
         async showComment(id) {
             tab(null);
             active = localKey({ id });

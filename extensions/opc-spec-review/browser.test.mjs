@@ -1210,5 +1210,73 @@ test("rendered comments, reader position, and question-to-edit flow work through
             await checkDark();
         } finally { await another.close(); }
     });
+    await t.test("opening a canvas auto-links a behind branch and only syncs after confirmation", async () => {
+        const sends = [], local = "a".repeat(40), remote = "b".repeat(40);
+        const ws = new ReviewWorkspace(root, "feature", async input => { sends.push(input); return "queued"; },
+            workspace.specs, path.join(root, "sync-state.json"), { requests: [], accepted: [] });
+        const pr = { repo: "owner/repo", number: 12, id: "PR12", url: "https://github.com/owner/repo/pull/12",
+            head: remote, headRef: "feature", headRepo: "owner/repo", base: "release", baseHead: "c".repeat(40), state: "open", title: "Updates" };
+        let checkout = local;
+        ws.command = async (program, args) => {
+            if (args[0] === "rev-parse") return checkout;
+            if (args[0] === "--no-lazy-fetch") return "0\t2";
+            return workspace.command(program, args);
+        };
+        ws.matchingPRs = async () => [pr];
+        ws.review.github.pull = async () => ({ ...pr });
+        ws.review.github.discussion = async () => ({ threads: [], conversation: [], reviews: [] });
+        const panel = await startServer(ws, "Demo", "sync-panel", themeFile);
+        const click = id => evaluate(`document.getElementById('${id}').click()`);
+        try {
+            await rpc("Page.navigate", { url: panel.url });
+            await until(() => evaluate(`location.origin === ${JSON.stringify(new URL(panel.url).origin)} &&
+                document.getElementById("pr-tools")?.textContent === "PR #12" && !document.getElementById("sync-pr").hidden`));
+            await click("pr-tools");
+            assert.match(await evaluate("document.getElementById('pr-info').textContent"), /Behind the PR by 2/);
+            assert.equal(await evaluate("document.getElementById('publish').disabled"), true);
+            assert.equal(await evaluate("document.getElementById('pr-base-diff').disabled"), false);
+            await click("sync-pr");
+            await click("confirm-cancel");
+            assert.equal(sends.length, 0);
+            await click("sync-pr");
+            await click("confirm-yes");
+            await until(() => evaluate("document.getElementById('sync-pr').disabled"));
+            assert.equal(sends.length, 1);
+            assert.match(sends[0].prompt, /sync-panel/);
+            const count = renders;
+            checkout = remote;
+            await ws.report({ requestId: ws.state.requests[0].id, message: "Fast-forwarded." });
+            await loaded(count + 1);
+            await until(() => evaluate("document.getElementById('sync-pr').hidden && !document.getElementById('publish').disabled"));
+            assert.equal(ws.review.snapshot("Demo").pr.relation, "matched");
+        } finally { await panel.close(); }
+    });
+    await t.test("multiple branch matches offer a choice and do not link until confirmed", async () => {
+        const ws = new ReviewWorkspace(root, "feature", workspace.send, workspace.specs, path.join(root, "choices.json"),
+            { requests: [], accepted: [] });
+        ws.command = workspace.command;
+        const choices = [10, 11].map(number => ({ repo: "owner/repo", number, id: `PR${number}`,
+            url: `https://github.com/owner/repo/pull/${number}`, head: "synthetic-head", headRef: "feature",
+            base: `release-${number}`, baseHead: "base", state: "open", title: `Change ${number}` }));
+        ws.matchingPRs = async () => choices;
+        ws.review.github.pull = async target => choices.find(pr => pr.url === target || pr.number === target.pr);
+        ws.review.github.discussion = async () => ({ threads: [], conversation: [], reviews: [] });
+        const panel = await startServer(ws, "Demo", "choose-panel", themeFile);
+        try {
+            await rpc("Page.navigate", { url: panel.url });
+            await until(() => evaluate(`location.origin === ${JSON.stringify(new URL(panel.url).origin)} &&
+                document.getElementById("pr-panel")?.open && document.getElementById("pr-choice").options.length === 3`));
+            assert.equal(ws.review.snapshot("Demo").pr, null);
+            await evaluate(`(() => {
+                const picker = document.getElementById('pr-choice');
+                picker.selectedIndex = 2;
+                picker.dispatchEvent(new Event("change"));
+                document.getElementById("link-pr").click();
+            })()`);
+            assert.equal(ws.review.snapshot("Demo").pr, null);
+            await evaluate("document.getElementById('confirm-yes').click()");
+            await until(() => evaluate("document.getElementById('pr-tools').textContent === 'PR #11'"));
+        } finally { await panel.close(); }
+    });
     assert.deepEqual(exceptions, []);
 });

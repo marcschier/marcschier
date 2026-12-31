@@ -34,7 +34,7 @@ async function body(req) {
     check(value && typeof value === "object" && !Array.isArray(value), "Expected a JSON object.");
     return value;
 }
-export async function startServer(workspace, spec, instanceId, themeFile = path.join(home, "artifacts", "theme.txt")) {
+export async function startServer(workspace, spec, instanceId, themeFile = path.join(home, "artifacts", "theme.txt"), sessionTarget) {
     const token = randomBytes(32).toString("hex");
     const prefix = `/${token}/`;
     let origin;
@@ -143,6 +143,7 @@ export async function startServer(workspace, spec, instanceId, themeFile = path.
                     case "api/rule-check-clear": result = await workspace.review.ruleCheck.clear(input.spec); break;
                     case "api/rule-check-fix": result = await workspace.review.ruleCheck.fix(input.spec, input.id); break;
                     case "api/review-refresh": result = await workspace.review.refresh(input.spec); break;
+                    case "api/review-auto-link": result = await workspace.review.autoLink(input.spec, sessionTarget); break;
                     case "api/review-discover": result = await workspace.review.discover(input.spec); break;
                     case "api/review-link": result = await workspace.review.link(input.spec, input.target); break;
                     case "api/review-open": result = await workspace.review.prepareOpening(input.base); break;

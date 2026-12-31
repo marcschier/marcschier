@@ -740,7 +740,138 @@ test("migrating v1 preserves its draft and undo state and the previous version's
     await assert.rejects(ReviewWorkspace.openStore(root, workspace.branch, workspace.send, workspace.specs, root), /corrupt review state/);
 });
 
-test("PR branch aliases link at the exact head and refresh newer discussion without enabling writes", async t => {
+test("auto-link prefers a session PR and never replaces a saved link", async t => {
+    const { workspace, desk, pr } = await reviewFixture(t);
+    const url = "https://github.com/owner/repo/pull/9";
+    workspace.matchingPRs = async () => assert.fail("Do not discover over a session or saved PR");
+    desk.github.pull = async target => {
+        assert.equal(target, url);
+        return { ...pr, url };
+    };
+    const result = await desk.autoLink("Demo", async () => url);
+    assert.equal(result.pr.relation, "matched");
+    assert.equal((await desk.autoLink("Demo", () => assert.fail("Already linked"))).pr.id, pr.id);
+});
+
+test("automatic discovery prefers matching branches, asks on ambiguity and only guesses an alias by exact SHA", async t => {
+    const { workspace, make, sends } = await fixture(t);
+    const spec = "Demo", desk = workspace.review, local = "a".repeat(40), other = "b".repeat(40);
+    const pull = (number, ref, sha, repo = "owner/repo") => ({
+        number, node_id: `pr${number}`, title: `Topic ${number}`, state: "open", html_url: `https://github.com/owner/repo/pull/${number}`,
+        head: { sha, ref, repo: { full_name: repo } },
+        base: { sha: "c".repeat(40), ref: "release", repo: { full_name: "owner/repo" } },
+    });
+    let available = [], lookups = 0;
+    workspace.github = async () => "owner/repo";
+    workspace.command = async (program, args) => {
+        assert.equal(program, "git");
+        if (args[0] === "branch") return "feature";
+        if (args[0] === "rev-parse") return local;
+        if (args[0] === "for-each-ref") return "refs/heads/feature\t\t\n";
+        assert.fail("Discovery must not modify Git");
+    };
+    workspace.pages = async route => {
+        assert(!route.includes(local));
+        return route.includes("&head=") ? available.filter(pr => pr.head.ref === "feature") : available;
+    };
+    workspace.api = async (endpoint, body) => {
+        assert.equal(body, undefined);
+        lookups++;
+        return available.find(pr => endpoint === `repos/owner/repo/pulls/${pr.number}`);
+    };
+    const draft = await desk.saveDraft(await make("requirement"));
+    assert.equal((await desk.autoLink(spec)).pr, null);
+    available = [pull(1, "feature", other), pull(2, "feature", local), pull(3, "feature", local, "other/repo")];
+    assert.deepEqual((await desk.autoLink(spec)).choices.map(choice => choice.number), [1, 2]);
+    assert.equal(lookups, 0);
+    assert.equal(desk.snapshot(spec).pr, null);
+    available = [pull(4, "different", other), pull(5, "topic", local)];
+    const linked = await desk.autoLink(spec);
+    assert.equal(linked.pr.number, 5);
+    assert.equal(linked.pr.readOnly, true);
+    assert.equal(desk.snapshot(spec).drafts[0].id, draft.id);
+    assert.equal(sends.length, 0);
+});
+
+test("a local alias tracking the origin PR branch links even when the remote commit isn't available yet", async t => {
+    const { workspace } = await fixture(t, "local-worktree");
+    const command = workspace.command;
+    workspace.command = async (program, args) => {
+        if (args[0] === "for-each-ref") return "refs/heads/local-worktree\torigin\trefs/heads/user/topic\n";
+        if (args[0] === "remote") return "https://github.com/owner/repo.git";
+        return command(program, args);
+    };
+    const pr = { number: 7, node_id: "PR7", state: "open", head: { sha: "remote", ref: "user/topic", repo: { full_name: "owner/repo" } },
+        base: { sha: "base", ref: "main", repo: { full_name: "owner/repo" } } };
+    workspace.pages = async endpoint => endpoint.endsWith("owner%3Auser%2Ftopic") ? [pr] : [];
+    workspace.api = async endpoint => {
+        assert.equal(endpoint, "repos/owner/repo/pulls/7");
+        return pr;
+    };
+    const linked = await workspace.review.autoLink("Demo");
+    assert.equal(linked.pr.number, 7);
+    assert.equal(linked.pr.readOnly, true);
+    assert.equal(linked.pr.relation, "unknown");
+});
+
+test("out-of-sync branch reviews keep local work and require a verified match before GitHub writes", async t => {
+    const { workspace, desk, pr, threads, make, file, calls, sends, content } = await reviewFixture(t);
+    const spec = "Demo", checkout = "a".repeat(40);
+    Object.assign(pr, { head: "b".repeat(40), headRef: workspace.branch, headRepo: pr.repo });
+    const command = workspace.command;
+    let head = checkout, counts = "0\t3";
+    workspace.command = async (program, args) => {
+        if (args[0] === "rev-parse") return head;
+        if (args[0] === "--no-lazy-fetch") {
+            assert.deepEqual(args, ["--no-lazy-fetch", "rev-list", "--left-right", "--count", `${checkout}...${pr.head}`, "--"]);
+            if (!counts) throw Object.assign(new Error("Missing object"), { code: 128 });
+            return counts;
+        }
+        return command(program, args);
+    };
+    workspace.matchingPRs = async () => [pr];
+    const draft = await desk.saveDraft(await make("requirement"));
+    threads.push({ id: "thread", rootId: 7, path: file, line: 3, side: "RIGHT", body: "Check", replies: [] });
+    assert.equal((await desk.autoLink(spec)).pr.relation, "behind");
+    for (const [value, relation] of [["0\t3", "behind"], ["1\t0", "ahead"], ["2\t1", "diverged"], ["", "unknown"]]) {
+        counts = value;
+        const snapshot = await desk.refresh(spec);
+        assert.equal(snapshot.pr.relation, relation);
+        assert.equal(snapshot.pr.readOnly, true);
+        assert.equal(snapshot.threads[0].placement, null);
+        assert.equal(snapshot.drafts[0].id, draft.id);
+    }
+    await assert.rejects(desk.submission(spec), /matching head/);
+    await assert.rejects(desk.reply({ spec, key: "github:thread", confirm: true, revision: revision(pr), body: "Done" }), /matching head/);
+    await assert.rejects(desk.resolve({ spec, key: "github:thread", resolved: true, confirm: true, revision: revision(pr) }), /matching head/);
+    await assert.rejects(desk.notePreview(spec, draft.id), /matching head/);
+    assert.deepEqual(calls, []);
+    const input = { kind: "sync-pr", spec, checkoutHead: head, revision: revision(pr), prId: pr.id, confirm: true };
+    await assert.rejects(workspace.agentOperation({ ...input, confirm: false }, "panel"), /Confirm/);
+    await assert.rejects(workspace.agentOperation({ ...input, revision: "outdated" }, "panel"), /changed/);
+    assert.equal(sends.length, 0);
+    const first = await workspace.agentOperation(input, "panel");
+    assert.equal(desk.snapshot(spec).syncPending, true);
+    assert.equal(sends[0].mode, "enqueue");
+    assert.match(sends[0].prompt, /Only fast-forward.*clean and strictly behind/);
+    assert.match(sends[0].prompt, /ask the user before any reconciliation/);
+    assert.match(sends[0].prompt, /instanceId "panel"/);
+    await assert.rejects(workspace.agentOperation(input, "panel"), /already queued/);
+    assert.equal((await workspace.report({ requestId: first.id, message: "Claimed success" })).status, "failed");
+    const second = await workspace.agentOperation(input, "panel");
+    head = pr.head;
+    assert.equal((await workspace.report({ requestId: second.id, message: "Fast-forwarded" })).status, "completed");
+    const matched = await desk.refresh(spec);
+    assert.equal(matched.pr.relation, "matched");
+    assert(!matched.pr.readOnly);
+    assert.equal(matched.threads[0].placement.line, 3);
+    assert.equal(matched.drafts[0].id, draft.id);
+    assert.equal(await workspace.source(file), content);
+    head = checkout;
+    await assert.rejects(desk.submission(spec), /matching head/);
+});
+
+test("PR branch aliases link across revisions and refresh discussion without enabling writes", async t => {
     const { workspace, file, content, refreshPreview, input, make } = await fixture(t, "isolated-review");
     const { review: desk } = workspace, spec = "Demo", target = { repo: "upstream/spec", pr: 9 };
     const live = { number: 9, node_id: "PR9", state: "open", html_url: "https://github.com/upstream/spec/pull/9",
@@ -765,7 +896,10 @@ test("PR branch aliases link at the exact head and refresh newer discussion with
             conversation: [], reviews: [] };
     };
     head = "another-commit";
-    await assert.rejects(desk.link(spec, target), /sync the PR head/);
+    const linked = await desk.link(spec, target);
+    assert.equal(linked.pr.readOnly, true);
+    assert.equal(linked.pr.checkoutHead, head);
+    assert.equal(linked.pr.relation, "unknown");
     head = live.head.sha;
     assert.equal((await desk.link(spec, target)).pr.readOnly, true);
     const view = await desk.refresh(spec);

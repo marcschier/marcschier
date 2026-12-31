@@ -12,16 +12,29 @@ then ask Copilot to open `opc-spec-review` in a local project session for the
 specification repository. To start on a specific document, name it in the
 request, for example `WoT-Binding`.
 
-A PR is optional for a local review. If you are reviewing a PR, open an isolated
-checkout at its head so the preview shows the right revision. Link the PR to
-see its existing discussion. If you need to post from the canvas, use the PR's
-head branch; see [Placement and GitHub limits](#placement-and-github-limits).
+A PR is optional for a local review. The canvas keeps an existing link.
+Otherwise it tries the PR supplied by the session (`prUrl` on open or the
+session's remote PR metadata), then the current branch on GitHub `origin`,
+its tracked `origin` branch, and finally an exact match to the local commit.
+If several open PRs match, select one and confirm. If none match, you can
+still review locally or link an open PR by URL. Linking never changes the
+checkout, posts drafts, or pushes commits.
 Open the PR dialog from the upper-right button. It shows **No PR linked** or
 the linked number, such as **PR #42**. Switching specifications in the same
 checkout and branch keeps the linked PR and builds the selected preview.
 Drafts, proposed changes and review progress stay with each specification.
 If older reviews link to different PRs, the canvas keeps those links separate.
 Link an unassigned specification explicitly in that case.
+
+The preview and **PR base diff** show your local files, including uncommitted
+edits. Open the PR dialog to see whether the checkout matches the PR, is
+ahead, behind or diverged. If Git lacks the PR commit, the relationship may
+be unknown. Choose **Sync with PR** to ask the owning session to fetch and
+compare the confirmed revision. It may fast-forward a clean, behind checkout
+only. It must ask before reconciling local edits, unpublished commits or
+conflicts. Check **Activity** for the result. After a verified sync, the
+canvas refreshes the discussion and rebuilds unless that would interrupt
+editing or the diff view. You can use **Rebuild HTML** when ready.
 
 The checkout needs Git, the .NET SDK, and the repository's pinned
 `Opc.Ua.SpecificationPublisher` tool. Run `dotnet tool restore` at the repository
@@ -56,8 +69,8 @@ GitHub features, sign in with the GitHub CLI (`gh`) on the same host.
    If the button is disabled, the current preview has no matching anchor.
    Use **Refresh GitHub** on a linked PR to load the latest discussion and
    verify pending GitHub actions.
-4. **Share feedback when ready.** Choose **Link existing PR** and confirm the
-   target. Linking does not post anything. Stage the drafts you want to share,
+4. **Share feedback when ready.** Check the linked PR or choose **Link existing
+   PR** and confirm the target. Stage the drafts you want to share,
    then use **Post feedback** in **Pull request**. Choose an eligible draft,
    check its placement, and confirm. When bulk submission is enabled, you
    can choose all eligible drafts to post as a `COMMENT` review. For feedback
@@ -297,13 +310,13 @@ once. Editorial rules don't override normative requirements.
   reconciles operation markers and account identities before it offers another
   write. It never posts an uncertain operation again automatically. If it cannot
   reconcile the outcome, check the PR directly.
-- The adapter targets GitHub.com and your current `gh` account. To link a PR,
-  the checkout's origin must match its head repository and local `HEAD` must
-  match the live PR head. If the local branch has a different name, use the
-  full PR URL. That checkout can read the discussion even after the PR head
-  moves, but inline comments appear in **All threads** without a document
-  anchor until the checkout matches. Local drafts can still be addressed in
-  their own batch. Use the PR branch to post, resolve threads, or publish edits.
+- The adapter targets GitHub.com and your current `gh` account. The checkout's
+  origin must match the PR head repository. If local `HEAD` differs from the
+  live PR head, the discussion remains available in **All threads** without
+  guessed inline positions. You can still address local drafts and compare
+  against the PR's actual base. Posting, resolving GitHub threads and publishing
+  require the PR branch and a matching head. A differently named worktree
+  branch remains read-only on GitHub even at the same commit.
   Closed PRs are read-only. This extension does not edit the desktop app's
   native pending-review draft or take over pending reviews made outside the canvas.
 - Bulk inline submission is **opt-in** (`OPC_REVIEW_ENABLE_BULK_SUBMIT=1` in the
